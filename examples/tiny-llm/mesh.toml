@@ -1,0 +1,10 @@
+# mesh run examples/tiny-llm
+name = "tiny-llm"
+command = ["python", "train.py", "--steps", "3000"]
+cpus = 4
+memory = "4GiB"
+timeout = "6h"
+# Installed once per machine in a cached setup step (needs MESH_ALLOW_SETUP=true on the worker).
+requirements = "requirements.txt"
+# Also part of the cached setup step, with network access: downloads the training text.
+setup = ["python", "prepare.py"]

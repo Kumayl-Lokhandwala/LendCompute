@@ -1,182 +1,443 @@
-﻿import uuid
+﻿import hashlib
+import uuid
+from datetime import timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 
 from coordinator.app import main
 
+JOIN = {"Authorization": "Bearer join-token"}
+BUNDLE = b"fake bundle bytes"
+BUNDLE_SHA = hashlib.sha256(BUNDLE).hexdigest()
 
-def setup_client(monkeypatch, tmp_path):
+
+@pytest.fixture
+def api(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "TOKEN", "test-token")
+    monkeypatch.setattr(main, "JOIN_TOKEN", "join-token")
     monkeypatch.setattr(main, "DB_PATH", tmp_path / "test.sqlite3")
-    return TestClient(main.app), {"Authorization": "Bearer test-token"}
+    monkeypatch.setattr(main, "DATA_DIR", tmp_path / "data")
+    client = TestClient(main.app)
+    headers = {"Authorization": "Bearer test-token"}
+    assert client.put(f"/api/v1/bundles/{BUNDLE_SHA}", content=BUNDLE, headers=headers).status_code == 200
+    return client, headers
 
 
-def register_node(client, headers, cores=4, memory=8_000_000_000):
-    node = {
-        "node_id": str(uuid.uuid4()), "hostname": "worker", "operating_system": "test",
+class Worker:
+    """Test double for an enrolled agent."""
+
+    def __init__(self, client, data, secret):
+        self.client, self.data, self.secret = client, data, secret
+        self.id = data["node_id"]
+        self.headers = {"Authorization": f"Bearer {secret}"}
+        self.params = {"node_id": self.id}
+
+    def heartbeat(self, **changes):
+        self.data.update(changes)
+        return self.client.post(f"/api/v1/nodes/{self.id}/heartbeat", json=self.data, headers=self.headers)
+
+    def claim(self):
+        return self.client.get(f"/api/v1/nodes/{self.id}/jobs/next", headers=self.headers)
+
+    def report(self, job_id, **body):
+        return self.client.post(f"/api/v1/jobs/{job_id}/result", headers=self.headers, params=self.params, json=body)
+
+    def get(self, job_id, what):
+        return self.client.get(f"/api/v1/jobs/{job_id}/{what}", headers=self.headers, params=self.params)
+
+    def post(self, job_id, what, content):
+        return self.client.post(f"/api/v1/jobs/{job_id}/{what}", headers=self.headers, params=self.params,
+                                content=content)
+
+
+def enroll_node(client, headers, cores=4, memory=8_000_000_000, cpu=5.0, hostname="worker", approve=True, **extra):
+    data = {
+        "node_id": str(uuid.uuid4()), "hostname": hostname, "operating_system": "test",
         "cpu_logical_cores": cores, "total_ram_bytes": memory, "available_ram_bytes": memory,
-        "cpu_utilization_percent": 5, "architecture": "test",
+        "cpu_utilization_percent": cpu, "architecture": "test", "container_runtime": "podman",
+        "max_job_seconds": 86400, "allowed_images": ["meshcompute/python-runner:0.1"], **extra,
     }
-    assert client.post("/api/v1/nodes/register", json=node, headers=headers).status_code == 200
-    return node
+    response = client.post("/api/v1/nodes/enroll", json=data, headers=JOIN)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["approval"] == "pending"
+    if approve:
+        assert client.post(f"/api/v1/nodes/{data['node_id']}/approve", headers=headers).status_code == 200
+    worker = Worker(client, data, body["node_secret"])
+    worker.heartbeat(accepting_jobs=True)
+    return worker
+
+
+def submit(client, headers, name="demo", cores=1, memory=1024, **extra):
+    body = {"name": name, "required_cpu_cores": cores, "required_memory_bytes": memory,
+            "bundle_sha256": BUNDLE_SHA, "command": ["python", "main.py"], **extra}
+    response = client.post("/api/v1/jobs", headers=headers, json=body)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def get_job(client, headers, job_id):
+    return client.get(f"/api/v1/jobs/{job_id}", headers=headers).json()
+
+
+def expire_lease(job_id):
+    past = (main.now() - timedelta(seconds=1)).isoformat()
+    with main.connection() as db:
+        db.execute("UPDATE jobs SET lease_expires_at=? WHERE job_id=?", (past, job_id))
+
+
+def go_silent(worker):
+    """Simulate a laptop that was closed: no heartbeats for longer than the offline window."""
+    past = (main.now() - timedelta(seconds=main.LEASE_SECONDS + 1)).isoformat()
+    with main.connection() as db:
+        db.execute("UPDATE nodes SET last_heartbeat=? WHERE node_id=?", (past, worker.id))
 
 
 def test_health():
-    assert TestClient(main.app).get("/health").json() == {"status": "ok"}
+    assert TestClient(main.app).get("/health").json()["status"] == "ok"
 
 
-def test_job_schedules_to_lowest_cpu_eligible_node(monkeypatch, tmp_path):
-    client, headers = setup_client(monkeypatch, tmp_path)
-    nodes = [
-        {"node_id": str(uuid.uuid4()), "hostname": "busy", "operating_system": "test", "cpu_logical_cores": 8,
-         "total_ram_bytes": 16_000, "available_ram_bytes": 12_000, "cpu_utilization_percent": 80,
-         "architecture": "x86_64"},
-        {"node_id": str(uuid.uuid4()), "hostname": "idle", "operating_system": "test", "cpu_logical_cores": 4,
-         "total_ram_bytes": 8_000, "available_ram_bytes": 4_000, "cpu_utilization_percent": 10,
-         "architecture": "arm64"},
-    ]
-    for node in nodes:
-        assert client.post("/api/v1/nodes/register", json=node, headers=headers).status_code == 200
-    response = client.post("/api/v1/jobs", json={"name": "demo", "required_cpu_cores": 2,
-        "required_memory_bytes": 2_000}, headers=headers)
-    assert response.status_code == 200
-    assert response.json()["status"] == "scheduled"
-    assert response.json()["node_id"] == nodes[1]["node_id"]
-    job_id = response.json()["job_id"]
-    assert client.get(f"/api/v1/jobs/{job_id}", headers=headers).json()["name"] == "demo"
-    assert len(client.get("/api/v1/jobs", headers=headers).json()) == 1
+def test_html_dashboard_is_gone():
+    assert TestClient(main.app).get("/").status_code == 404
 
 
-def test_job_queues_when_no_online_node_has_resources(monkeypatch, tmp_path):
-    client, headers = setup_client(monkeypatch, tmp_path)
-    response = client.post("/api/v1/jobs", json={"name": "large", "required_cpu_cores": 100,
-        "required_memory_bytes": 10_000}, headers=headers)
-    assert response.status_code == 200
-    assert response.json()["status"] == "queued"
-    assert response.json()["node_id"] is None
+# ---------------------------------------------------------------- bundles and job validation
+
+def test_bundle_upload_is_verified_and_deduplicated(api):
+    client, headers = api
+    assert client.head(f"/api/v1/bundles/{BUNDLE_SHA}", headers=headers).status_code == 200
+    other = hashlib.sha256(b"other").hexdigest()
+    assert client.head(f"/api/v1/bundles/{other}", headers=headers).status_code == 404
+    assert client.put(f"/api/v1/bundles/{other}", content=b"not other", headers=headers).status_code == 400
+    assert client.put(f"/api/v1/bundles/{BUNDLE_SHA}", content=BUNDLE).status_code == 401
 
 
-def test_job_api_requires_token(monkeypatch, tmp_path):
-    client, _ = setup_client(monkeypatch, tmp_path)
-    response = client.post("/api/v1/jobs", json={"name": "demo", "required_cpu_cores": 1,
-        "required_memory_bytes": 1})
-    assert response.status_code == 401
+def test_bundle_size_limit(api, monkeypatch):
+    client, headers = api
+    monkeypatch.setattr(main, "MAX_BUNDLE_BYTES", 10)
+    data = b"x" * 11
+    response = client.put(f"/api/v1/bundles/{hashlib.sha256(data).hexdigest()}", content=data, headers=headers)
+    assert response.status_code == 413
 
 
-def test_agent_claims_job_and_coordinator_stores_result(monkeypatch, tmp_path):
-    client, headers = setup_client(monkeypatch, tmp_path)
-    worker = register_node(client, headers)
-    submitted = client.post("/api/v1/jobs", headers=headers, json={
-        "name": "sum-demo", "required_cpu_cores": 1, "required_memory_bytes": 1024,
-        "operation": "sum_ints", "numbers": [2, 3, 5],
-    }).json()
-    claim = client.get(f"/api/v1/nodes/{worker['node_id']}/jobs/next", headers=headers)
-    assert claim.status_code == 200
-    assert claim.json()["status"] == "running"
-    assert claim.json()["numbers"] == [2, 3, 5]
-    result = client.post(f"/api/v1/jobs/{submitted['job_id']}/result", headers=headers,
-                         params={"node_id": worker["node_id"]}, json={"result": 10})
-    assert result.status_code == 200
-    assert result.json()["status"] == "completed"
-    assert client.get(f"/api/v1/jobs/{submitted['job_id']}", headers=headers).json()["result"] == 10
-
-
-def test_dashboard_is_served():
-    response = TestClient(main.app).get('/')
-    assert response.status_code == 200
-    assert 'MeshCompute' in response.text
-    assert 'job-form' in response.text
-
-
-
-def test_memory_fill_request_is_capped(monkeypatch, tmp_path):
-    client, headers = setup_client(monkeypatch, tmp_path)
+def test_job_requires_uploaded_bundle(api):
+    client, headers = api
     response = client.post("/api/v1/jobs", headers=headers, json={
-        "name": "oversize", "required_cpu_cores": 1,
-        "required_memory_bytes": 8 * 1024**3 + 1, "operation": "memory_fill",
-    })
+        "name": "x", "bundle_sha256": "0" * 64, "command": ["true"]})
     assert response.status_code == 422
 
 
-def test_memory_fill_writes_requested_bytes(monkeypatch):
-    import hashlib
-    from types import SimpleNamespace
-
-    from agent.mesh_agent import main as agent
-
-    size = 2 * 1024**2
-    monkeypatch.setattr(agent.psutil, "virtual_memory", lambda: SimpleNamespace(available=size + 5 * 1024**3))
-    result = agent.execute_job({"operation": "memory_fill", "required_memory_bytes": size})
-    assert result == hashlib.sha256(bytes([0xA5]) * size).hexdigest()
-
-
-def test_memory_fill_refuses_without_safety_reserve(monkeypatch):
-    from types import SimpleNamespace
-
-    from agent.mesh_agent import main as agent
-
-    size = 2 * 1024**2
-    monkeypatch.setattr(agent.psutil, "virtual_memory", lambda: SimpleNamespace(available=size))
-    try:
-        agent.execute_job({"operation": "memory_fill", "required_memory_bytes": size})
-    except ValueError as exc:
-        assert "4 GiB reserve" in str(exc)
-    else:
-        raise AssertionError("memory_fill should enforce the available-memory reserve")
+@pytest.mark.parametrize("bad", [
+    {"requirements": "../etc/passwd"}, {"requirements": "/abs/requirements.txt"},
+    {"env": {"PATH": "/evil"}}, {"env": {"MESH_OUTPUT_DIR": "/"}}, {"env": {"LD_PRELOAD": "x.so"}},
+    {"image": "bad image name"}, {"command": []}, {"timeout_seconds": 8 * 86400},
+])
+def test_job_request_validation(api, bad):
+    client, headers = api
+    body = {"name": "x", "bundle_sha256": BUNDLE_SHA, "command": ["python", "main.py"], **bad}
+    assert client.post("/api/v1/jobs", headers=headers, json=body).status_code == 422
 
 
-def test_python_source_is_delivered_only_to_assigned_agent(monkeypatch, tmp_path):
-    client, headers = setup_client(monkeypatch, tmp_path)
-    worker = register_node(client, headers)
-    response = client.post("/api/v1/jobs", headers=headers, json={
-        "name": "hello", "required_cpu_cores": 1, "required_memory_bytes": 1024,
-        "operation": "python", "source_code": "print('hello')",
-    })
-    assert response.status_code == 200
-    job_id = response.json()["job_id"]
-    claim = client.get(f"/api/v1/nodes/{worker['node_id']}/jobs/next", headers=headers)
-    assert claim.status_code == 200
-    assert claim.json()["job_id"] == job_id
-    assert claim.json()["source_code"] == "print('hello')"
-    assert "source_code" not in client.get(f"/api/v1/jobs/{job_id}", headers=headers).json()
+# ---------------------------------------------------------------- scheduling
+
+def test_job_schedules_to_lowest_cpu_eligible_node(api):
+    client, headers = api
+    enroll_node(client, headers, cores=8, memory=12_000, cpu=80, hostname="busy")
+    idle = enroll_node(client, headers, cores=4, memory=4_000, cpu=10, hostname="idle")
+    job = submit(client, headers, cores=2, memory=2_000)
+    assert job["status"] == "scheduled"
+    assert job["node_id"] == idle.id
+    assert job["node_hostname"] == "idle"
 
 
-def test_python_job_requires_source(monkeypatch, tmp_path):
-    client, headers = setup_client(monkeypatch, tmp_path)
-    response = client.post("/api/v1/jobs", headers=headers, json={
-        "name": "empty", "required_cpu_cores": 1, "required_memory_bytes": 1024,
-        "operation": "python",
-    })
-    assert response.status_code == 422
+def test_job_queues_when_no_node_has_resources(api):
+    client, headers = api
+    job = submit(client, headers, name="large", cores=100)
+    assert job["status"] == "queued"
+    assert job["node_id"] is None
 
 
-def test_python_runner_uses_restricted_podman_command(monkeypatch):
-    import io
+def test_capabilities_gate_scheduling(api):
+    client, headers = api
+    no_runtime = enroll_node(client, headers, hostname="no-runtime", container_runtime=None)
+    short = enroll_node(client, headers, hostname="short-jobs", max_job_seconds=600)
+    job = submit(client, headers, timeout_seconds=3600)
+    assert job["status"] == "queued"
+    setup_job = submit(client, headers, name="needs-setup", requirements="requirements.txt", timeout_seconds=60)
+    assert setup_job["status"] == "queued", "short-jobs does not allow setup steps"
+    image_job = submit(client, headers, name="node-image", image="node:22-slim", timeout_seconds=60)
+    assert image_job["status"] == "queued"
+    short.heartbeat(allow_setup=True, allowed_images=["meshcompute/python-runner:0.1", "node:22-slim"])
+    assert get_job(client, headers, setup_job["job_id"])["node_id"] == short.id
+    assert no_runtime.claim().json() is None
 
-    from agent.mesh_agent import main as agent
 
-    calls = []
+def test_queued_job_is_assigned_when_a_node_joins(api):
+    client, headers = api
+    job = submit(client, headers)
+    worker = enroll_node(client, headers)
+    assert get_job(client, headers, job["job_id"])["node_id"] == worker.id
+    assert worker.claim().json()["job_id"] == job["job_id"]
 
-    class FakeProcess:
-        def __init__(self, command, **kwargs):
-            calls.append(command)
-            self.stdout = io.BytesIO(b"hello\\n")
-            self.stderr = io.BytesIO(b"")
 
-        def wait(self, timeout=None):
-            return 0
+def test_machine_runs_as_many_jobs_as_fit_and_queue_drains(api):
+    client, headers = api
+    worker = enroll_node(client, headers, cores=8, memory=8_000, shared_cpu_cores=4, shared_memory_bytes=4_000)
+    jobs = [submit(client, headers, name=f"j{i}", cores=1, memory=1_000) for i in range(5)]
+    assert [job["status"] for job in jobs] == ["scheduled"] * 4 + ["queued"]
+    claimed = [worker.claim().json()["job_id"] for _ in range(4)]
+    assert worker.claim().json() is None
+    assert worker.heartbeat(current_job_ids=claimed).json()["abort_job_ids"] == []
+    worker.report(claimed[0], exit_code=0)
+    assert get_job(client, headers, jobs[4]["job_id"])["status"] == "scheduled"
 
-    monkeypatch.setattr(agent.subprocess, "Popen", FakeProcess)
-    output = agent.execute_python_job({
-        "source_code": "print('hello')", "required_cpu_cores": 1,
-        "required_memory_bytes": 1024,
-    })
-    assert output == "hello\\n"
-    command = calls[0]
-    assert command[0] == "podman"
-    assert "--network=none" in command
-    assert "--read-only" in command
-    assert "--cap-drop=ALL" in command
-    assert "--pull=never" in command
-    assert "--privileged" not in command
 
+def test_memory_reservations_limit_packing(api):
+    client, headers = api
+    enroll_node(client, headers, cores=8, memory=8_000, shared_memory_bytes=3_000)
+    assert submit(client, headers, cores=1, memory=2_000)["status"] == "scheduled"
+    assert submit(client, headers, cores=1, memory=2_000)["status"] == "queued"
+    assert submit(client, headers, cores=1, memory=1_000)["status"] == "scheduled"
+
+
+def test_jobs_spread_to_the_emptiest_machine(api):
+    client, headers = api
+    a = enroll_node(client, headers, hostname="a", cores=4, cpu=1)
+    b = enroll_node(client, headers, hostname="b", cores=4, cpu=50)
+    placed = [submit(client, headers, name=f"j{i}")["node_id"] for i in range(4)]
+    assert sorted(placed) == sorted([a.id, a.id, b.id, b.id])
+
+
+def test_owner_share_caps_limit_scheduling(api):
+    client, headers = api
+    enroll_node(client, headers, cores=16, memory=64_000, shared_cpu_cores=2, shared_memory_bytes=1_000)
+    assert submit(client, headers, cores=4, memory=500)["status"] == "queued"
+    assert submit(client, headers, cores=1, memory=5_000)["status"] == "queued"
+    assert submit(client, headers, cores=2, memory=1_000)["status"] == "scheduled"
+
+
+def test_node_not_accepting_jobs_is_skipped_and_its_assignment_returned(api):
+    client, headers = api
+    laptop = enroll_node(client, headers, hostname="laptop")
+    job = submit(client, headers)
+    assert job["node_id"] == laptop.id
+    laptop.heartbeat(accepting_jobs=False, availability_reason="owner active")
+    assert get_job(client, headers, job["job_id"])["status"] == "queued"
+    desktop = enroll_node(client, headers, hostname="desktop")
+    assert get_job(client, headers, job["job_id"])["node_id"] == desktop.id
+
+
+def test_group_listing_in_index_order(api):
+    client, headers = api
+    group = str(uuid.uuid4())
+    for index in (2, 0, 1):
+        submit(client, headers, name=f"item{index}", group_id=group, group_index=index, input={"i": index})
+    listed = client.get("/api/v1/jobs", headers=headers, params={"group_id": group}).json()
+    assert [job["group_index"] for job in listed] == [0, 1, 2]
+
+
+# ---------------------------------------------------------------- job files, logs and results
+
+def test_full_job_lifecycle_with_files_and_logs(api):
+    client, headers = api
+    worker = enroll_node(client, headers)
+    job = submit(client, headers, input={"lr": 0.1}, env={"EPOCHS": "3"})
+    claimed = worker.claim().json()
+    assert claimed["input"] == {"lr": 0.1} and claimed["env"] == {"EPOCHS": "3"}
+    assert "input" not in get_job(client, headers, job["job_id"])
+    assert worker.get(job["job_id"], "bundle").content == BUNDLE
+    assert worker.post(job["job_id"], "logs", b"epoch 1 loss 2.0\n").status_code == 204
+    logs = client.get(f"/api/v1/jobs/{job['job_id']}/logs", headers=headers)
+    assert "attempt 1 on worker" in logs.text and "epoch 1 loss 2.0" in logs.text
+    assert logs.headers["X-Job-Status"] == "running"
+    tail = client.get(f"/api/v1/jobs/{job['job_id']}/logs", headers=headers,
+                      params={"offset": int(logs.headers["X-Log-Size"]) - 6})
+    assert tail.text == logs.text[-6:]
+    assert worker.post(job["job_id"], "output", b"output-archive").status_code == 200
+    done = worker.report(job["job_id"], exit_code=0, result="loss 0.1").json()
+    assert done["status"] == "completed" and done["output_size"] == len(b"output-archive")
+    assert client.get(f"/api/v1/jobs/{job['job_id']}/output", headers=headers).content == b"output-archive"
+    # After completion the node can no longer touch the job's files.
+    assert worker.get(job["job_id"], "bundle").status_code == 409
+
+
+def test_nonzero_exit_marks_failed(api):
+    client, headers = api
+    worker = enroll_node(client, headers)
+    job = submit(client, headers)
+    worker.claim()
+    done = worker.report(job["job_id"], exit_code=3, result="Traceback", error="exited with code 3").json()
+    assert done["status"] == "failed" and done["exit_code"] == 3
+
+
+def test_job_files_are_private_to_the_assigned_node(api):
+    client, headers = api
+    alice = enroll_node(client, headers, hostname="alice", cpu=1)
+    bob = enroll_node(client, headers, hostname="bob", cpu=50)
+    job = submit(client, headers)
+    alice.claim()
+    assert bob.get(job["job_id"], "bundle").status_code == 409
+    assert bob.post(job["job_id"], "logs", b"spoof").status_code == 409
+    assert client.get(f"/api/v1/jobs/{job['job_id']}/output").status_code == 401
+
+
+def test_checkpoint_follows_the_job_to_the_next_machine(api):
+    client, headers = api
+    first = enroll_node(client, headers, hostname="first", cpu=1)
+    job = submit(client, headers)
+    first.claim()
+    assert first.post(job["job_id"], "checkpoint", b"step-500-weights").status_code == 200
+    first.heartbeat(accepting_jobs=False, current_job_ids=[job["job_id"]])
+    assert first.report(job["job_id"], preempted=True).json()["status"] == "queued"
+    second = enroll_node(client, headers, hostname="second", cpu=2)
+    claimed = second.claim().json()
+    assert claimed["job_id"] == job["job_id"]
+    assert claimed["checkpoint_sha256"] == hashlib.sha256(b"step-500-weights").hexdigest()
+    assert second.get(job["job_id"], "checkpoint").content == b"step-500-weights"
+    assert client.get(f"/api/v1/jobs/{job['job_id']}/checkpoint", headers=headers).content == b"step-500-weights"
+    assert "stopped on the worker" in client.get(f"/api/v1/jobs/{job['job_id']}/logs", headers=headers).text
+
+
+def test_log_size_cap(api, monkeypatch):
+    client, headers = api
+    monkeypatch.setattr(main, "MAX_LOG_BYTES", 200)
+    worker = enroll_node(client, headers)
+    job = submit(client, headers)
+    worker.claim()
+    for _ in range(5):
+        worker.post(job["job_id"], "logs", b"x" * 100)
+    text = client.get(f"/api/v1/jobs/{job['job_id']}/logs", headers=headers).text
+    assert "log limit reached" in text and len(text) < 300
+
+
+# ---------------------------------------------------------------- recovery (leases)
+
+def test_heartbeats_renew_lease_while_job_runs(api):
+    client, headers = api
+    worker = enroll_node(client, headers)
+    job = submit(client, headers)
+    worker.claim()
+    expire_lease(job["job_id"])
+    assert worker.heartbeat(current_job_ids=[job["job_id"]]).json()["abort_job_ids"] == []
+    assert get_job(client, headers, job["job_id"])["status"] == "running"
+
+
+def test_expired_lease_moves_job_to_another_node(api):
+    client, headers = api
+    lost = enroll_node(client, headers, cpu=1, hostname="lost")
+    job = submit(client, headers)
+    assert lost.claim().json()["job_id"] == job["job_id"]
+    go_silent(lost)
+    expire_lease(job["job_id"])
+    healthy = enroll_node(client, headers, cpu=50, hostname="healthy")
+    recovered = get_job(client, headers, job["job_id"])
+    assert (recovered["status"], recovered["node_id"], recovered["attempts"]) == ("scheduled", healthy.id, 1)
+    assert lost.report(job["job_id"], exit_code=0).status_code == 409
+    assert lost.heartbeat(current_job_ids=[job["job_id"]]).json()["abort_job_ids"] == [job["job_id"]]
+
+
+def test_job_fails_after_max_attempts(api):
+    client, headers = api
+    worker = enroll_node(client, headers)
+    job = submit(client, headers)
+    for _ in range(main.MAX_ATTEMPTS):
+        assert worker.claim().json()["job_id"] == job["job_id"]
+        expire_lease(job["job_id"])
+        client.get("/api/v1/jobs", headers=headers)
+    final = get_job(client, headers, job["job_id"])
+    assert final["status"] == "failed" and "Lost contact" in final["error"]
+
+
+def test_agent_restart_requeues_job_it_no_longer_runs(api):
+    client, headers = api
+    worker = enroll_node(client, headers)
+    job = submit(client, headers)
+    worker.claim()
+    worker.heartbeat(current_job_ids=[])
+    assert get_job(client, headers, job["job_id"])["status"] == "scheduled"
+    assert worker.claim().json()["attempts"] == 2
+
+
+def test_cancel_running_job_aborts_it_on_the_worker(api):
+    client, headers = api
+    worker = enroll_node(client, headers)
+    job = submit(client, headers)
+    worker.claim()
+    assert client.post(f"/api/v1/jobs/{job['job_id']}/cancel", headers=headers).json()["status"] == "cancelled"
+    assert worker.heartbeat(current_job_ids=[job["job_id"]]).json()["abort_job_ids"] == [job["job_id"]]
+    assert worker.report(job["job_id"], exit_code=0).status_code == 409
+    assert client.post(f"/api/v1/jobs/{job['job_id']}/cancel", headers=headers).status_code == 409
+
+
+# ---------------------------------------------------------------- approval, credentials, audit
+
+def test_join_token_grants_no_admin_access(api):
+    client, _ = api
+    assert client.get("/api/v1/nodes", headers=JOIN).status_code == 401
+    assert client.post("/api/v1/jobs", headers=JOIN, json={
+        "name": "x", "bundle_sha256": BUNDLE_SHA, "command": ["true"]}).status_code == 401
+    assert client.head(f"/api/v1/bundles/{BUNDLE_SHA}", headers=JOIN).status_code == 401
+
+
+def test_enrollment_closed_without_join_token(api, monkeypatch):
+    client, _ = api
+    monkeypatch.setattr(main, "JOIN_TOKEN", "")
+    data = {"node_id": str(uuid.uuid4()), "hostname": "x", "operating_system": "t", "cpu_logical_cores": 1,
+            "total_ram_bytes": 1, "available_ram_bytes": 1, "cpu_utilization_percent": 0, "architecture": "t"}
+    assert client.post("/api/v1/nodes/enroll", json=data, headers=JOIN).status_code == 503
+
+
+def test_pending_node_receives_no_work_until_approved(api):
+    client, headers = api
+    worker = enroll_node(client, headers, approve=False)
+    job = submit(client, headers)
+    assert job["status"] == "queued"
+    assert worker.heartbeat().json()["approval"] == "pending"
+    assert worker.claim().status_code == 403
+    listed = client.get(f"/api/v1/nodes/{worker.id}", headers=headers).json()
+    assert listed["pairing_code"] == main.pairing_code_for(worker.secret)
+    assert "secret_hash" not in listed
+    client.post(f"/api/v1/nodes/{worker.id}/approve", headers=headers)
+    assert worker.claim().json()["job_id"] == job["job_id"]
+
+
+def test_stale_pending_enrollments_expire(api):
+    client, headers = api
+    worker = enroll_node(client, headers, approve=False)
+    old = (main.now() - main.PENDING_EXPIRY - timedelta(minutes=1)).isoformat()
+    with main.connection() as db:
+        db.execute("UPDATE nodes SET enrolled_at=? WHERE node_id=?", (old, worker.id))
+    assert client.get("/api/v1/nodes", headers=headers).json() == []
+
+
+def test_node_credentials_are_per_node(api):
+    client, headers = api
+    alice = enroll_node(client, headers, hostname="alice")
+    bob = enroll_node(client, headers, hostname="bob")
+    job = submit(client, headers)
+    target, other = (alice, bob) if job["node_id"] == alice.id else (bob, alice)
+    assert client.get(f"/api/v1/nodes/{target.id}/jobs/next", headers=other.headers).status_code == 401
+    assert client.get(f"/api/v1/nodes/{target.id}/jobs/next", headers=headers).status_code == 401
+
+
+def test_revoked_node_is_locked_out_and_its_job_requeued(api):
+    client, headers = api
+    worker = enroll_node(client, headers)
+    job = submit(client, headers)
+    worker.claim()
+    assert client.post(f"/api/v1/nodes/{worker.id}/revoke", headers=headers).json()["approval"] == "revoked"
+    assert worker.heartbeat().status_code == 403
+    assert worker.report(job["job_id"], exit_code=0).status_code == 403
+    assert get_job(client, headers, job["job_id"])["status"] == "queued"
+
+
+def test_audit_log_records_security_events(api):
+    client, headers = api
+    worker = enroll_node(client, headers)
+    submit(client, headers)
+    client.get("/api/v1/nodes", headers={"Authorization": "Bearer wrong"})
+    client.post(f"/api/v1/nodes/{worker.id}/revoke", headers=headers)
+    actions = [entry["action"] for entry in client.get("/api/v1/audit", headers=headers).json()]
+    for expected in ("enroll", "approve", "submit", "auth_failed", "revoke"):
+        assert expected in actions

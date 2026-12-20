@@ -4,3 +4,6 @@
 .env
 *.db
 *.sqlite3
+mesh-data/
+mesh-results/
+*.tmp
