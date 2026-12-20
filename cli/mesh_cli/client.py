@@ -85,8 +85,9 @@ class MeshClient:
             raise MeshError(f"{'no' if not matches else 'more than one'} node matches {prefix!r}")
         return matches[0]
 
-    def approve(self, node_id: str) -> dict:
-        return self.post(f"/api/v1/nodes/{node_id}/approve")
+    def approve(self, node_id: str, pairing_code: str) -> dict:
+        """The coordinator checks the code; it never reveals it."""
+        return self.post(f"/api/v1/nodes/{node_id}/approve", json={"pairing_code": pairing_code})
 
     def revoke(self, node_id: str) -> dict:
         return self.post(f"/api/v1/nodes/{node_id}/revoke")
@@ -173,9 +174,10 @@ class MeshClient:
             self._download(f"/api/v1/jobs/{job_id}/checkpoint", archive)
             return safe_extract(archive, dest)
 
-    def wait(self, job_id: str, on_log: Callable[[bytes], None] | None = None, poll: float = 2.0) -> dict:
-        """Block until the job finishes, streaming its log to on_log."""
-        offset = 0
+    def wait(self, job_id: str, on_log: Callable[[bytes], None] | None = None, poll: float = 2.0,
+             on_waiting: Callable[[str], None] | None = None) -> dict:
+        """Block until the job finishes, streaming its log to on_log; on_waiting hears why it is still queued."""
+        offset, last_reason = 0, None
         while True:
             if on_log is not None:
                 while True:
@@ -186,6 +188,10 @@ class MeshClient:
                     if not data or offset >= size:
                         break
             job = self.job(job_id)
+            reason = job.get("waiting_reason") if job["status"] == "queued" else None
+            if on_waiting is not None and reason and reason != last_reason:
+                on_waiting(reason)
+            last_reason = reason
             if job["status"] in FINISHED:
                 if on_log is not None:
                     data, _size, _status = self.logs(job_id, offset)

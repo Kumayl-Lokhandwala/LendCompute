@@ -12,6 +12,15 @@ from pathlib import Path
 import httpx
 import psutil
 import typer
+from mesh_agent.languages import (
+    LanguageError,
+    base_dockerfile,
+    build_command,
+    describe,
+    dockerfile,
+    image_for,
+    normalize,
+)
 from mesh_agent.main import credentials_path, insecure_url_reason
 from mesh_agent.policy import DEFAULT_IMAGE
 from mesh_agent.runtime import Runtime, detect_runtime
@@ -25,7 +34,6 @@ app = typer.Typer(help="Set up this machine as the coordinator or as a worker.",
 console = Console()
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = REPO_ROOT / ".env"
-DOCKERFILE = REPO_ROOT / "containers" / "runner" / "Dockerfile"
 TAILSCALE_MAC_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
 
@@ -151,20 +159,19 @@ def _ensure_runtime() -> Runtime:
     raise typer.Exit(1)
 
 
-def _build_image(runtime: Runtime, image: str, rebuild: bool) -> None:
+def _build_image(runtime: Runtime, image: str, rebuild: bool, text: str | None = None, label: str = "runner") -> None:
+    """Build the base runner image (CLI tools only), or a language image when `text` is given."""
     if runtime.image_exists(image) and not rebuild:
-        console.print(f"[green]✓[/green] runner image {image} already built")
+        console.print(f"[green]✓[/green] {label} image {image} already built")
         return
-    if not DOCKERFILE.exists():
-        console.print(f"[red]✗[/red] {DOCKERFILE} not found; run this from a clone of the repository")
-        raise typer.Exit(1)
-    console.print(f"building runner image {image} with {runtime.name}…")
-    result = subprocess.run(runtime.cmd("build", "-t", image, "-f", str(DOCKERFILE), str(DOCKERFILE.parent)),
-                            check=False)
+    console.print(f"building {label} image {image} with {runtime.name}…")
+    command, context = build_command(runtime.cmd, image, text or base_dockerfile())
+    with context:
+        result = subprocess.run(command, check=False)
     if result.returncode != 0:
         console.print("[red]✗[/red] image build failed (see output above)")
         raise typer.Exit(1)
-    console.print(f"[green]✓[/green] runner image {image} built")
+    console.print(f"[green]✓[/green] {label} image {image} built")
 
 
 def check_coordinator(url: str) -> str | None:
@@ -186,6 +193,7 @@ def worker(
     join_token: str = typer.Option(None, help="Join token from the coordinator's admin"),
     yes: bool = typer.Option(False, "--yes", "-y", help="Accept defaults without asking"),
     rebuild: bool = typer.Option(False, help="Rebuild the runner image"),
+    prebuild: str = typer.Option("", help="Language images to build now instead of on first use, e.g. python,node"),
 ):
     """Prepare this machine to lend idle compute: container runtime, runner image, coordinator, policy."""
     console.rule("MeshCompute worker setup")
@@ -193,6 +201,16 @@ def worker(
     runtime = _ensure_runtime()
     image = current.get("MESH_RUNNER_IMAGE", DEFAULT_IMAGE)
     _build_image(runtime, image, rebuild)
+    try:
+        languages = normalize(prebuild)
+    except LanguageError as exc:
+        console.print(f"[red]✗[/red] --prebuild: {exc}")
+        raise typer.Exit(1) from exc
+    for name in languages:
+        _build_image(runtime, image_for([name]), rebuild, dockerfile([name], base=image), describe([name]))
+    if not languages:
+        console.print("[dim]Language images (Python, Node.js, Go, Rust, Java, C/C++) are built the first time a "
+                      "job needs one. Build some now with --prebuild python,node[/dim]")
 
     status = tailscale_status()
     if status is None or not status["running"]:

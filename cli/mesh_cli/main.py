@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from mesh_agent.languages import describe
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
@@ -58,7 +59,7 @@ def ago(stamp: str | None) -> str:
 
 def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int | None, memory: str | None,
               timeout: str | None, requirements: str | None, setup: str | None, image: str | None,
-              env: list[str]) -> tuple[Path, list[Path] | None, JobSpec, str]:
+              env: list[str], lang: list[str] | None = None) -> tuple[Path, list[Path] | None, JobSpec, str]:
     """Work out the project root, files and spec for `mesh run`/`mesh map`."""
     if not target.exists():
         raise BundleError(f"{target} does not exist")
@@ -86,6 +87,8 @@ def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int |
             setattr(spec, key, value)
     if setup is not None:
         spec.setup = shlex.split(setup)
+    if lang:
+        spec.languages = [name for value in lang for name in value.split(",")]
     for item in env:
         key, sep, value = item.partition("=")
         if not sep:
@@ -98,6 +101,11 @@ def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int |
 
 def _upload(mesh: MeshClient, root: Path, files: list[Path] | None, spec: JobSpec) -> str:
     collected = collect_files(root, files, spec.exclude)
+    if spec.resolve_languages(root, collected):
+        err.print(f"[dim]languages: {describe(spec.languages)} (detected; change with --lang or `languages` in "
+                  "mesh.toml)[/dim]")
+    elif not spec.image:
+        err.print(f"[dim]languages: {describe(spec.languages)}[/dim]")
     bundle = build_bundle(root, collected)
     uploaded = mesh.upload_bundle(bundle)
     note = "uploaded" if uploaded else "already on the coordinator"
@@ -118,6 +126,8 @@ def _fetch_outputs(mesh: MeshClient, job: dict, results: Path) -> Path | None:
     return dest
 
 
+LangOption = typer.Option(None, "--lang", "-l", help="Languages the job needs, e.g. node or python,c "
+                          "(python, node, go, rust, java, c, or none; default: detected from the command)")
 RunCommand = typer.Argument(None, help="Command to run, after `--` (e.g. -- python train.py --epochs 3)")
 
 
@@ -132,6 +142,7 @@ def run(
     requirements: str = typer.Option(None, help="requirements.txt to pip-install in a cached setup step"),
     setup: str = typer.Option(None, help="Setup command run once with network access, e.g. 'python download.py'"),
     image: str = typer.Option(None, help="Container image (must be allowed by the worker's owner)"),
+    lang: list[str] = LangOption,
     env: list[str] = typer.Option([], "--env", "-e", help="KEY=VALUE environment variable for the job"),
     detach: bool = typer.Option(False, "--detach", "-d", help="Submit and return immediately"),
     results: Path = typer.Option(Path("mesh-results"), help="Where to put downloaded outputs"),
@@ -141,17 +152,20 @@ def run(
     try:
         root, files, spec, job_name = _spec_for(target, command or [], name=name, cpus=cpus, memory=memory,
                                                 timeout=timeout, requirements=requirements, setup=setup,
-                                                image=image, env=env)
+                                                image=image, env=env, lang=lang)
         sha = _upload(mesh, root, files, spec)
         job = mesh.submit(spec.request(sha, job_name))
     except (BundleError, MeshError) as exc:
         raise fail(exc) from exc
     err.print(f"[green]submitted[/green] {job['job_id']} ({job['status']})")
+    if job.get("waiting_reason"):
+        err.print(f"[yellow]waiting:[/yellow] {job['waiting_reason']}")
     if detach:
         err.print(f"follow with: mesh logs -f {job['job_id'][:8]}")
         return
     try:
-        job = mesh.wait(job["job_id"], on_log=_write_log)
+        job = mesh.wait(job["job_id"], on_log=_write_log,
+                        on_waiting=lambda reason: err.print(f"[yellow]waiting:[/yellow] {reason}"))
     except KeyboardInterrupt:
         err.print(f"\n[yellow]Stopped watching. The job keeps running: mesh logs -f {job['job_id'][:8]} "
                   f"or mesh cancel {job['job_id'][:8]}[/yellow]")
@@ -198,7 +212,7 @@ def map_command(
                                                             "or text (one string per line)"),
     name: str = typer.Option(None), cpus: int = typer.Option(None, min=1), memory: str = typer.Option(None),
     timeout: str = typer.Option(None), requirements: str = typer.Option(None), setup: str = typer.Option(None),
-    image: str = typer.Option(None), env: list[str] = typer.Option([], "--env", "-e"),
+    image: str = typer.Option(None), lang: list[str] = LangOption, env: list[str] = typer.Option([], "--env", "-e"),
     results: Path = typer.Option(Path("mesh-results")),
 ):
     """Run the same script once per input, spread across all free machines, and collect the results.
@@ -212,7 +226,7 @@ def map_command(
             raise BundleError(f"{inputs} has no inputs")
         root, files, spec, job_name = _spec_for(target, command or [], name=name, cpus=cpus, memory=memory,
                                                 timeout=timeout, requirements=requirements, setup=setup,
-                                                image=image, env=env)
+                                                image=image, env=env, lang=lang)
         sha = _upload(mesh, root, files, spec)
         group = str(uuid.uuid4())
         base = spec.request(sha, job_name)
@@ -275,12 +289,13 @@ def jobs(limit: int = typer.Option(30, help="How many recent jobs")):
         rows = mesh.jobs(limit=limit)
     except MeshError as exc:
         raise fail(exc) from exc
-    table = Table("Job", "Name", "Status", "Node", "Tries", "CPU", "Mem GiB", "Submitted", "Exit / error")
+    table = Table("Job", "Name", "Status", "Node", "Tries", "CPU", "Mem GiB", "Submitted", "Exit / error / waiting")
     for job in rows:
-        outcome = job.get("error") or ("" if job.get("exit_code") is None else f"exit {job['exit_code']}")
+        outcome = (job.get("error") or ("" if job.get("exit_code") is None else f"exit {job['exit_code']}")
+                   or job.get("waiting_reason") or "")
         table.add_row(job["job_id"][:8], job["name"], job["status"], job.get("node_hostname") or "—",
                       str(job["attempts"]), str(job["required_cpu_cores"]), gib(job["required_memory_bytes"]),
-                      ago(job["submitted_at"]), outcome[:60])
+                      ago(job["submitted_at"]), outcome[:120])
     console.print(table)
 
 
@@ -351,7 +366,7 @@ def status():
         rows = mesh.nodes()
     except MeshError as exc:
         raise fail(exc) from exc
-    table = Table("Node", "Host", "Approval", "Status", "Sharing", "Runtime", "Cores", "RAM GiB", "CPU %", "Pairing")
+    table = Table("Node", "Host", "Approval", "Status", "Sharing", "Runtime", "Cores", "RAM GiB", "CPU %")
     for node in rows:
         if node["current_job_ids"]:
             sharing = f"running {len(node['current_job_ids'])} job(s)"
@@ -359,20 +374,18 @@ def status():
             sharing = "ready" if node["accepting_jobs"] else (node["availability_reason"] or "not accepting")
         table.add_row(node["node_id"][:8], node["hostname"], node["approval"], node["status"], sharing,
                       node.get("container_runtime") or "—", str(node["cpu_logical_cores"]),
-                      gib(node["total_ram_bytes"]), f"{node['cpu_utilization_percent']:.0f}",
-                      node["pairing_code"] if node["approval"] == "pending" else "")
+                      gib(node["total_ram_bytes"]), f"{node['cpu_utilization_percent']:.0f}")
     console.print(table)
 
 
 @app.command()
-def approve(node_id: str, pairing_code: str = typer.Option(..., prompt="Pairing code shown on the worker")):
-    """Approve a pending machine after confirming its pairing code with its owner."""
+def approve(node_id: str, pairing_code: str = typer.Option(
+        ..., prompt="Pairing code (ask the machine's owner to read it from their screen)")):
+    """Approve a pending machine with the pairing code its owner reads to you."""
     mesh = client()
     try:
         node = mesh.resolve_node(node_id)
-        if pairing_code.strip().upper() != (node.get("pairing_code") or ""):
-            raise MeshError("pairing code does not match; not approving")
-        mesh.approve(node["node_id"])
+        mesh.approve(node["node_id"], pairing_code)
     except MeshError as exc:
         raise fail(exc) from exc
     console.print(f"[green]approved {node['hostname']} ({node['node_id'][:8]})[/green]")

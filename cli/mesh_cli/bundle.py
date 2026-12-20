@@ -12,6 +12,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mesh_agent.languages import LanguageError, detect, normalize
+
 MAX_BUNDLE_BYTES = 512 * 1024**2
 DEFAULT_EXCLUDES = [
     ".git", ".hg", ".svn", ".venv", "venv", "__pycache__", "*.pyc", "node_modules", ".mypy_cache",
@@ -62,6 +64,8 @@ class JobSpec:
     requirements: str | None = None
     setup: list[str] | None = None
     image: str | None = None
+    # Languages the job needs (python, node, go, rust, java, c). None: detect from the command and files.
+    languages: list[str] | str | None = None
     env: dict[str, str] = field(default_factory=dict)
     exclude: list[str] = field(default_factory=list)
 
@@ -81,14 +85,37 @@ class JobSpec:
                 raise BundleError(f"mesh.toml: {key} must be a list, e.g. [\"python\", \"train.py\"]")
         return cls(**known)
 
+    def resolve_languages(self, root: Path, files: list[Path]) -> bool:
+        """Settle `languages`: normalise what was given, or detect it. Returns True if detected."""
+        try:
+            if self.image:
+                self.languages = []
+                return False
+            if self.languages is not None:
+                self.languages = normalize(self.languages)
+                return False
+            scripts = {}
+            for path in files:
+                relative = path.as_posix()
+                readable = path.suffix == ".sh" or path.name in ("Makefile", "makefile")
+                full = root / path
+                scripts[relative] = full.read_bytes() if readable and full.stat().st_size < 1024**2 else None
+            self.languages = detect(self.command, setup=self.setup, requirements=self.requirements, files=scripts)
+            return True
+        except LanguageError as exc:
+            raise BundleError(str(exc)) from exc
+
     def request(self, bundle_sha256: str, name: str) -> dict:
         if not self.command:
             raise BundleError("no command: give one after `--` or set `command` in mesh.toml")
+        if self.languages is None or isinstance(self.languages, str):
+            self.resolve_languages(Path("."), [])
         return {
             "name": (self.name or name)[:120], "required_cpu_cores": int(self.cpus),
             "required_memory_bytes": parse_memory(self.memory), "timeout_seconds": parse_duration(self.timeout),
             "bundle_sha256": bundle_sha256, "command": list(self.command), "requirements": self.requirements,
-            "setup": list(self.setup) if self.setup else None, "image": self.image, "env": dict(self.env),
+            "setup": list(self.setup) if self.setup else None, "image": self.image,
+            "languages": list(self.languages or []), "env": dict(self.env),
         }
 
 

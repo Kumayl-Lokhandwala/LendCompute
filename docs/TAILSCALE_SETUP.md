@@ -73,7 +73,7 @@ This connects you (the **admin**, who runs the coordinator and submits work) wit
    git clone <the repo> MeshCompute && cd MeshCompute
    ./scripts/setup-worker.sh               # Windows: scripts\setup-worker.ps1
    ```
-   This finds Docker or Podman (and offers to start the Podman VM), builds the small runner image,
+   This finds Docker or Podman (and offers to start the Podman VM), builds the small base runner image (language images are built when a job first needs them),
    checks Tailscale, verifies it can reach the coordinator over HTTPS, asks for the join token, and asks
    the sharing questions:
    - how many cores and how much RAM to share;

@@ -21,6 +21,7 @@ import httpx
 import psutil
 
 from .executor import JobPreempted, JobRun
+from .languages import LanguageError, base_dockerfile, dockerfile, image_for
 from .policy import Policy, availability, pause_path, state_dir, user_idle_seconds
 from .runtime import Runtime, detect_runtime
 
@@ -260,6 +261,7 @@ def capabilities(policy: Policy, runtime: Runtime | None) -> dict:
         "container_runtime": runtime.name if runtime else None,
         "allow_setup": policy.allow_setup,
         "allowed_images": policy.allowed_images,
+        "languages": policy.languages,
         "max_job_seconds": policy.max_job_seconds,
         "shared_cpu_cores": policy.share_cpu_cores,
         "shared_memory_bytes": policy.share_memory_bytes,
@@ -352,6 +354,12 @@ def status() -> None:
     if runtime:
         built = runtime.image_exists(policy.runner_image)
         print(f"Runner image:      {policy.runner_image} ({'built' if built else 'NOT BUILT'})")
+        if policy.languages:
+            ready = [name for name in policy.languages if runtime.image_exists(image_for([name]))]
+            print(f"Languages offered: {', '.join(policy.languages)} (built on first use; "
+                  f"single-language images ready: {', '.join(ready) or 'none yet'})")
+        else:
+            print("Languages offered: none (MESH_LANGUAGES=none): only jobs that need no language run here")
     print(f"Setup steps:       {'allowed (jobs may install packages)' if policy.allow_setup else 'not allowed'}")
     print(f"User idle:         {'unknown' if idle is None else f'{idle:.0f}s'}")
     print(f"Would accept jobs: {'yes' if accepting else 'no'} ({reason})")
@@ -371,8 +379,14 @@ def main(argv: list[str] | None = None) -> None:
         print("Sharing resumed.")
     elif command == "status":
         status()
+    elif command == "dockerfile":
+        # Shows exactly what this worker would build for a job, e.g. `mesh-agent dockerfile python node`.
+        try:
+            print(dockerfile(args[1:]) if args[1:] else base_dockerfile(), end="")
+        except LanguageError as exc:
+            raise SystemExit(str(exc)) from exc
     else:
-        raise SystemExit("usage: mesh-agent [run|pause|resume|status]")
+        raise SystemExit("usage: mesh-agent [run|pause|resume|status|dockerfile [languages...]]")
 
 
 if __name__ == "__main__":

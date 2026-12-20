@@ -51,19 +51,25 @@ class Worker:
                                 content=content)
 
 
+ALL_LANGUAGES = ["python", "node", "go", "rust", "java", "c"]
+
+
 def enroll_node(client, headers, cores=4, memory=8_000_000_000, cpu=5.0, hostname="worker", approve=True, **extra):
     data = {
         "node_id": str(uuid.uuid4()), "hostname": hostname, "operating_system": "test",
         "cpu_logical_cores": cores, "total_ram_bytes": memory, "available_ram_bytes": memory,
         "cpu_utilization_percent": cpu, "architecture": "test", "container_runtime": "podman",
-        "max_job_seconds": 86400, "allowed_images": ["meshcompute/python-runner:0.1"], **extra,
+        "max_job_seconds": 86400, "allowed_images": ["meshcompute/runner:0.3"], "languages": ALL_LANGUAGES,
+        **extra,
     }
     response = client.post("/api/v1/nodes/enroll", json=data, headers=JOIN)
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["approval"] == "pending"
     if approve:
-        assert client.post(f"/api/v1/nodes/{data['node_id']}/approve", headers=headers).status_code == 200
+        code = {"pairing_code": body["pairing_code"]}
+        response = client.post(f"/api/v1/nodes/{data['node_id']}/approve", headers=headers, json=code)
+        assert response.status_code == 200, response.text
     worker = Worker(client, data, body["node_secret"])
     worker.heartbeat(accepting_jobs=True)
     return worker
@@ -168,7 +174,7 @@ def test_capabilities_gate_scheduling(api):
     assert setup_job["status"] == "queued", "short-jobs does not allow setup steps"
     image_job = submit(client, headers, name="node-image", image="node:22-slim", timeout_seconds=60)
     assert image_job["status"] == "queued"
-    short.heartbeat(allow_setup=True, allowed_images=["meshcompute/python-runner:0.1", "node:22-slim"])
+    short.heartbeat(allow_setup=True, allowed_images=["meshcompute/runner:0.3", "node:22-slim"], languages=ALL_LANGUAGES)
     assert get_job(client, headers, setup_job["job_id"])["node_id"] == short.id
     assert no_runtime.claim().json() is None
 
@@ -396,10 +402,36 @@ def test_pending_node_receives_no_work_until_approved(api):
     assert worker.heartbeat().json()["approval"] == "pending"
     assert worker.claim().status_code == 403
     listed = client.get(f"/api/v1/nodes/{worker.id}", headers=headers).json()
-    assert listed["pairing_code"] == main.pairing_code_for(worker.secret)
     assert "secret_hash" not in listed
-    client.post(f"/api/v1/nodes/{worker.id}/approve", headers=headers)
+    client.post(f"/api/v1/nodes/{worker.id}/approve", headers=headers,
+                json={"pairing_code": main.pairing_code_for(worker.secret).lower()})
     assert worker.claim().json()["job_id"] == job["job_id"]
+
+
+def test_api_never_reveals_pairing_code_and_checks_it_server_side(api):
+    client, headers = api
+    worker = enroll_node(client, headers, approve=False)
+    code = main.pairing_code_for(worker.secret)
+    for path in ("/api/v1/nodes", f"/api/v1/nodes/{worker.id}", "/api/v1/audit"):
+        assert code not in client.get(path, headers=headers).text
+    url = f"/api/v1/nodes/{worker.id}/approve"
+    assert client.post(url, headers=headers).status_code == 422
+    assert client.post(url, headers=headers, json={"pairing_code": "0000-0000"}).status_code == 403
+    assert client.get(f"/api/v1/nodes/{worker.id}", headers=headers).json()["approval"] == "pending"
+    assert client.post(url, headers=JOIN, json={"pairing_code": code}).status_code == 401
+    assert client.post(url, headers=headers, json={"pairing_code": code.replace("-", " ")}).status_code == 200
+    assert client.post(url, headers=headers, json={"pairing_code": code}).status_code == 409
+
+
+def test_repeated_wrong_pairing_codes_reject_the_enrollment(api):
+    client, headers = api
+    worker = enroll_node(client, headers, approve=False)
+    url = f"/api/v1/nodes/{worker.id}/approve"
+    for _ in range(main.MAX_PAIRING_FAILURES):
+        assert client.post(url, headers=headers, json={"pairing_code": "ZZZZ-ZZZZ"}).status_code == 403
+    assert client.get(f"/api/v1/nodes/{worker.id}", headers=headers).json()["approval"] == "revoked"
+    good = {"pairing_code": main.pairing_code_for(worker.secret)}
+    assert client.post(url, headers=headers, json=good).status_code == 409
 
 
 def test_stale_pending_enrollments_expire(api):
@@ -441,3 +473,64 @@ def test_audit_log_records_security_events(api):
     actions = [entry["action"] for entry in client.get("/api/v1/audit", headers=headers).json()]
     for expected in ("enroll", "approve", "submit", "auth_failed", "revoke"):
         assert expected in actions
+
+
+def test_queued_jobs_explain_why_they_are_waiting(api):
+    client, headers = api
+    job = submit(client, headers, cores=1)
+    assert get_job(client, headers, job["job_id"])["waiting_reason"] == "no approved machines yet"
+    enroll_node(client, headers, hostname="edith", cores=12, memory=16 * 1024**3, max_job_seconds=3 * 3600,
+                allow_setup=False)
+    long_job = submit(client, headers, timeout_seconds=6 * 3600)
+    reason = get_job(client, headers, long_job["job_id"])["waiting_reason"]
+    assert "edith: accepts jobs up to 3h, job asks for 6h" in reason
+    setup_job = submit(client, headers, requirements="requirements.txt")
+    assert "MESH_ALLOW_SETUP" in get_job(client, headers, setup_job["job_id"])["waiting_reason"]
+    listed = {j["job_id"]: j for j in client.get("/api/v1/jobs", headers=headers).json()}
+    assert listed[long_job["job_id"]]["waiting_reason"] == reason
+
+
+def test_waiting_reason_reports_temporary_unavailability(api):
+    client, headers = api
+    worker = enroll_node(client, headers, hostname="box", cores=4)
+    worker.heartbeat(accepting_jobs=False, availability_reason="CPU busy (34%)")
+    job = submit(client, headers)
+    assert get_job(client, headers, job["job_id"])["waiting_reason"] == "box: not sharing right now: CPU busy (34%)"
+    assert submit(client, headers, cores=2) is not None
+    worker.heartbeat(accepting_jobs=True)
+    assert get_job(client, headers, job["job_id"])["status"] == "scheduled"
+    assert get_job(client, headers, job["job_id"])["waiting_reason"] is None
+
+
+def test_jobs_go_only_to_machines_offering_their_languages(api):
+    client, headers = api
+    python_only = enroll_node(client, headers, hostname="py-box", languages=["python"])
+    job = submit(client, headers, name="bench", command=["node", "bench.js"], languages=["node"])
+    assert job["status"] == "queued" and job["languages"] == ["node"]
+    assert "doesn't offer node" in job["waiting_reason"]
+    assert python_only.claim().json() is None
+    polyglot = enroll_node(client, headers, hostname="all-langs")
+    assert get_job(client, headers, job["job_id"])["node_id"] == polyglot.id
+    assert polyglot.claim().json()["languages"] == ["node"]
+
+
+def test_old_workers_without_languages_get_only_language_free_jobs(api):
+    client, headers = api
+    old = enroll_node(client, headers, hostname="old-agent", languages=[])
+    plain = submit(client, headers, name="shell", command=["sh", "-c", "echo hi"])
+    assert get_job(client, headers, plain["job_id"])["node_id"] == old.id
+    needs_python = submit(client, headers, name="py", languages=["python"])
+    assert "update its MeshCompute" in get_job(client, headers, needs_python["job_id"])["waiting_reason"]
+
+
+def test_job_languages_are_validated_and_normalised(api):
+    client, headers = api
+    body = {"name": "x", "bundle_sha256": BUNDLE_SHA, "command": ["true"]}
+    bad = client.post("/api/v1/jobs", headers=headers, json={**body, "languages": ["cobol"]})
+    assert bad.status_code == 422 and "unknown language" in bad.text
+    both = client.post("/api/v1/jobs", headers=headers, json={**body, "languages": ["node"], "image": "node:22"})
+    assert both.status_code == 422 and "either image or languages" in both.text
+    ordered = submit(client, headers, name="mix", languages=["c", "python"])
+    assert ordered["languages"] == ["python", "c"]
+    with_requirements = submit(client, headers, name="req", languages=["node"], requirements="requirements.txt")
+    assert with_requirements["languages"] == ["python", "node"], "pip needs Python"

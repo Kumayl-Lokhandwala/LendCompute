@@ -21,7 +21,7 @@ from typing import Annotated, Any
 
 from fastapi import FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field, StringConstraints, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator, model_validator
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # Admin token: CLI, dashboard, job submission, node approval. Keep it to yourself.
@@ -56,6 +56,8 @@ MAX_PENDING_NODES = 20
 ACTIVE_STATUSES = ("scheduled", "running")
 FINISHED_STATUSES = ("completed", "failed", "cancelled")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# Languages a job can ask for; workers build an image per set (agent/mesh_agent/languages.py).
+LANGUAGES = ("python", "node", "go", "rust", "java", "c")
 IMAGE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RESERVED_ENV = {"PATH", "HOME", "VIRTUAL_ENV", "PYTHONPATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "USER"}
@@ -86,6 +88,8 @@ class NodeData(BaseModel):
     allow_setup: bool = False
     allowed_images: list[Annotated[str, StringConstraints(max_length=255)]] = Field(
         default_factory=list, max_length=20)
+    # Languages the worker builds job images for (older agents send none).
+    languages: list[Annotated[str, StringConstraints(max_length=32)]] = Field(default_factory=list, max_length=16)
     max_job_seconds: int = Field(default=12 * 3600, ge=0)
     free_disk_bytes: int | None = Field(default=None, ge=0)
 
@@ -94,8 +98,12 @@ class Node(NodeData):
     last_heartbeat: datetime
     status: str
     approval: str = "pending"
-    pairing_code: str | None = None
     enrolled_at: datetime | None = None
+
+
+class Approval(BaseModel):
+    # What the machine's owner reads to the admin. Checked here; never sent back by the API.
+    pairing_code: str = Field(min_length=1, max_length=32)
 
 
 class Enrollment(BaseModel):
@@ -122,9 +130,28 @@ class JobRequest(BaseModel):
     requirements: str | None = Field(default=None, max_length=255)
     setup: list[Arg] | None = Field(default=None, max_length=64)
     image: str | None = Field(default=None, max_length=255)
+    # Languages the job needs; the worker runs it in an image with exactly those toolchains.
+    languages: list[str] = Field(default_factory=list, max_length=len(LANGUAGES))
     env: dict[str, Arg] = Field(default_factory=dict, max_length=32)
     group_id: uuid.UUID | None = None
     group_index: int | None = Field(default=None, ge=0)
+
+    @field_validator("languages")
+    @classmethod
+    def _languages(cls, value: list[str]) -> list[str]:
+        unknown = [name for name in value if name not in LANGUAGES]
+        if unknown:
+            raise ValueError(f"unknown language {unknown[0]!r}; choose from {', '.join(LANGUAGES)}")
+        return [name for name in LANGUAGES if name in value]
+
+    @model_validator(mode="after")
+    def _image_or_languages(self) -> JobRequest:
+        if self.image and self.languages:
+            raise ValueError("give either image or languages, not both")
+        if self.requirements and not self.image and "python" not in self.languages:
+            # pip installs the requirements, so the job needs Python whatever else it asked for.
+            self.languages = [name for name in LANGUAGES if name in {"python", *self.languages}]
+        return self
 
     @field_validator("bundle_sha256")
     @classmethod
@@ -183,9 +210,12 @@ class Job(BaseModel):
     requirements: str | None = None
     setup: list[str] | None = None
     image: str | None = None
+    languages: list[str] = Field(default_factory=list)
     group_id: uuid.UUID | None = None
     group_index: int | None = None
     attempts: int = 0
+    # For queued jobs: why no machine has taken it yet, per machine.
+    waiting_reason: str | None = None
     lease_expires_at: datetime | None = None
     exit_code: int | None = None
     result: str | None = None
@@ -222,11 +252,12 @@ class AuditEntry(BaseModel):
 NODE_COLUMNS = (
     ("accepting_jobs", "INTEGER NOT NULL DEFAULT 1"), ("availability_reason", "TEXT NOT NULL DEFAULT ''"),
     ("shared_cpu_cores", "INTEGER"), ("shared_memory_bytes", "INTEGER"), ("current_job_id", "TEXT"),
-    ("approval", "TEXT NOT NULL DEFAULT 'pending'"), ("secret_hash", "TEXT"), ("pairing_code", "TEXT"),
+    ("approval", "TEXT NOT NULL DEFAULT 'pending'"), ("secret_hash", "TEXT"), ("pairing_code", "TEXT"), ("pairing_failures", "INTEGER NOT NULL DEFAULT 0"),
     ("enrolled_at", "TEXT"), ("current_jobs_json", "TEXT NOT NULL DEFAULT '[]'"), ("container_runtime", "TEXT"), ("allow_setup", "INTEGER NOT NULL DEFAULT 0"),
     ("allowed_images_json", "TEXT NOT NULL DEFAULT '[]'"), ("max_job_seconds", "INTEGER NOT NULL DEFAULT 0"),
-    ("free_disk_bytes", "INTEGER"),
+    ("free_disk_bytes", "INTEGER"), ("languages_json", "TEXT NOT NULL DEFAULT '[]'"),
 )
+JOB_COLUMNS = (("languages_json", "TEXT NOT NULL DEFAULT '[]'"),)
 JOBS_SCHEMA = """CREATE TABLE IF NOT EXISTS jobs (
     job_id TEXT PRIMARY KEY, name TEXT NOT NULL, required_cpu_cores INTEGER NOT NULL,
     required_memory_bytes INTEGER NOT NULL, timeout_seconds INTEGER NOT NULL, submitted_at TEXT NOT NULL,
@@ -234,7 +265,8 @@ JOBS_SCHEMA = """CREATE TABLE IF NOT EXISTS jobs (
     command_json TEXT NOT NULL, input_json TEXT NOT NULL DEFAULT 'null', requirements TEXT,
     setup_json TEXT, image TEXT, env_json TEXT NOT NULL DEFAULT '{}', group_id TEXT, group_index INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0, lease_expires_at TEXT, exit_code INTEGER, result TEXT, error TEXT,
-    output_sha256 TEXT, output_size INTEGER, checkpoint_sha256 TEXT, log_size INTEGER NOT NULL DEFAULT 0
+    output_sha256 TEXT, output_size INTEGER, checkpoint_sha256 TEXT, log_size INTEGER NOT NULL DEFAULT 0,
+    languages_json TEXT NOT NULL DEFAULT '[]'
 )"""
 _initialized: set[Path] = set()
 
@@ -255,6 +287,10 @@ def _init_schema(db: sqlite3.Connection) -> None:
         # Jobs from the pre-bundle versions (built-in demo operations) are kept, but set aside.
         db.execute("ALTER TABLE jobs RENAME TO jobs_legacy_v1")
     db.execute(JOBS_SCHEMA)
+    job_columns = {row["name"] for row in db.execute("PRAGMA table_info(jobs)")}
+    for name, definition in JOB_COLUMNS:
+        if name not in job_columns:
+            db.execute(f"ALTER TABLE jobs ADD COLUMN {name} {definition}")
     db.execute("CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status, submitted_at)")
     db.execute("CREATE INDEX IF NOT EXISTS jobs_group ON jobs(group_id)")
     db.execute("""CREATE TABLE IF NOT EXISTS artifacts (
@@ -357,7 +393,9 @@ def node_job(db: sqlite3.Connection, job_id: uuid.UUID, node_id: uuid.UUID,
 
 def node_from_row(row: sqlite3.Row) -> Node:
     values = {key: row[key] for key in row.keys()  # noqa: SIM118 - sqlite3.Row iterates values
-              if key not in ("secret_hash", "allowed_images_json", "current_jobs_json", "current_job_id")}
+              if key not in ("secret_hash", "allowed_images_json", "current_jobs_json", "current_job_id",
+                             "pairing_code", "pairing_failures", "languages_json")}
+    values["languages"] = json.loads(row["languages_json"] or "[]")
     values["current_job_ids"] = json.loads(row["current_jobs_json"] or "[]")
     values["accepting_jobs"] = bool(values["accepting_jobs"])
     values["allow_setup"] = bool(values["allow_setup"])
@@ -369,6 +407,7 @@ def job_from_row(row: sqlite3.Row, model: type[Job] = Job) -> Job:
     values = {key: row[key] for key in row.keys()}  # noqa: SIM118
     values["command"] = json.loads(values.pop("command_json"))
     values["setup"] = json.loads(values.pop("setup_json") or "null")
+    values["languages"] = json.loads(values.pop("languages_json", None) or "[]")
     input_value = json.loads(values.pop("input_json") or "null")
     env = json.loads(values.pop("env_json") or "{}")
     if model is ClaimedJob:
@@ -383,7 +422,63 @@ def load_job(db: sqlite3.Connection, job_id: str, model: type[Job] = Job) -> Job
     row = db.execute(f"{JOB_SELECT} WHERE j.job_id=?", (job_id,)).fetchone()
     if row is None:
         raise HTTPException(404, "Job not found")
-    return job_from_row(row, model)
+    job = job_from_row(row, model)
+    if job.status == "queued" and model is Job:
+        job.waiting_reason = explain_waiting(db, row)
+    return job
+
+
+def _gib(value: int) -> str:
+    return f"{value / 1024**3:.1f} GiB"
+
+
+def _hours(seconds: int) -> str:
+    return f"{seconds / 3600:g}h"
+
+
+def why_node_cannot_run(node: sqlite3.Row, job: sqlite3.Row, used_cores: int, used_memory: int) -> str | None:
+    """Plain-language reason a machine can't take a job, permanent problems first; None if it can."""
+    cores, memory = node_capacity(node)
+    if node["status"] != "online":
+        return "offline"
+    if not node["container_runtime"]:
+        return "no Docker/Podman running"
+    if job["required_cpu_cores"] > cores:
+        return f"shares {cores} cores, job needs {job['required_cpu_cores']}"
+    if job["required_memory_bytes"] > memory:
+        return f"shares {_gib(memory)} RAM, job needs {_gib(job['required_memory_bytes'])}"
+    if job["timeout_seconds"] > node["max_job_seconds"]:
+        return (f"accepts jobs up to {_hours(node['max_job_seconds'])}, job asks for "
+                f"{_hours(job['timeout_seconds'])} (lower --timeout or raise MESH_MAX_JOB_HOURS there)")
+    if (job["requirements"] or job["setup_json"]) and not node["allow_setup"]:
+        return "doesn't allow setup steps (MESH_ALLOW_SETUP=false)"
+    if job["image"] and job["image"] not in json.loads(node["allowed_images_json"] or "[]"):
+        return f"doesn't allow image {job['image']}"
+    if missing := missing_languages(node, job):
+        return f"doesn't offer {', '.join(missing)} (set MESH_LANGUAGES there, or update its MeshCompute)"
+    if not node["accepting_jobs"]:
+        return f"not sharing right now: {node['availability_reason'] or 'paused'}"
+    if job["required_memory_bytes"] > node["available_ram_bytes"]:
+        return f"only {_gib(node['available_ram_bytes'])} RAM free right now"
+    if job["required_cpu_cores"] > cores - used_cores or job["required_memory_bytes"] > memory - used_memory:
+        return "busy with other jobs"
+    return None
+
+
+def explain_waiting(db: sqlite3.Connection, job: sqlite3.Row) -> str:
+    nodes = db.execute("SELECT * FROM nodes WHERE approval='approved' ORDER BY hostname").fetchall()
+    if not nodes:
+        return "no approved machines yet"
+    usage = {row["node_id"]: (row["cores"], row["memory"]) for row in db.execute(
+        """SELECT node_id, SUM(required_cpu_cores) AS cores, SUM(required_memory_bytes) AS memory FROM jobs
+           WHERE status IN ('scheduled','running') AND node_id IS NOT NULL GROUP BY node_id""")}
+    reasons = []
+    for node in nodes:
+        reason = why_node_cannot_run(node, job, *usage.get(node["node_id"], (0, 0)))
+        if reason is None:
+            return "about to start"
+        reasons.append(f"{node['hostname']}: {reason}")
+    return "; ".join(reasons)[:500]
 
 
 def refresh_node_status(db: sqlite3.Connection) -> None:
@@ -495,6 +590,11 @@ def node_capacity(node: sqlite3.Row) -> tuple[int, int]:
     return cores, min(node["total_ram_bytes"], cap if cap is not None else node["total_ram_bytes"])
 
 
+def missing_languages(node: sqlite3.Row, job: sqlite3.Row) -> list[str]:
+    offered = set(json.loads(node["languages_json"] or "[]"))
+    return [name for name in json.loads(job["languages_json"] or "[]") if name not in offered]
+
+
 def node_can_run(node: sqlite3.Row, job: sqlite3.Row, used_cores: int = 0, used_memory: int = 0) -> bool:
     cores, memory = node_capacity(node)
     if job["required_cpu_cores"] > cores - used_cores or job["required_memory_bytes"] > memory - used_memory:
@@ -504,6 +604,8 @@ def node_can_run(node: sqlite3.Row, job: sqlite3.Row, used_cores: int = 0, used_
     if not node["container_runtime"] or job["timeout_seconds"] > node["max_job_seconds"]:
         return False
     if (job["requirements"] or job["setup_json"]) and not node["allow_setup"]:
+        return False
+    if missing_languages(node, job):
         return False
     return not (job["image"] and job["image"] not in json.loads(node["allowed_images_json"] or "[]"))
 
@@ -543,9 +645,9 @@ def maintain(db: sqlite3.Connection) -> None:
 
 
 def write_heartbeat(db: sqlite3.Connection, data: NodeData) -> None:
-    values = data.model_dump(exclude={"allowed_images"})
+    values = data.model_dump(exclude={"allowed_images", "languages"})
     values = {key: value for key, value in values.items() if key != "current_job_ids"}
-    values.update(node_id=str(data.node_id), current_jobs_json=json.dumps([str(j) for j in data.current_job_ids]),
+    values.update(languages_json=json.dumps(data.languages),node_id=str(data.node_id), current_jobs_json=json.dumps([str(j) for j in data.current_job_ids]),
                   accepting_jobs=int(data.accepting_jobs), allow_setup=int(data.allow_setup),
                   allowed_images_json=json.dumps(data.allowed_images), last_heartbeat=now().isoformat())
     db.execute("""UPDATE nodes SET hostname=:hostname, operating_system=:operating_system,
@@ -554,7 +656,7 @@ def write_heartbeat(db: sqlite3.Connection, data: NodeData) -> None:
         architecture=:architecture, accepting_jobs=:accepting_jobs, availability_reason=:availability_reason,
         shared_cpu_cores=:shared_cpu_cores, shared_memory_bytes=:shared_memory_bytes,
         current_jobs_json=:current_jobs_json, container_runtime=:container_runtime, allow_setup=:allow_setup,
-        allowed_images_json=:allowed_images_json, max_job_seconds=:max_job_seconds,
+        allowed_images_json=:allowed_images_json, languages_json=:languages_json, max_job_seconds=:max_job_seconds,
         free_disk_bytes=:free_disk_bytes, last_heartbeat=:last_heartbeat, status='online'
         WHERE node_id=:node_id""", values)
 
@@ -608,7 +710,7 @@ def enroll(data: NodeData, authorization: str | None = Header(default=None)) -> 
             data.total_ram_bytes, data.available_ram_bytes, data.cpu_utilization_percent, data.architecture,
             current, hash_secret(secret), code, current))
         write_heartbeat(db, data)
-        audit(db, f"node:{data.hostname}", "enroll", str(data.node_id), f"pairing code {code}")
+        audit(db, f"node:{data.hostname}", "enroll", str(data.node_id), "awaiting approval")
     return Enrollment(node_id=data.node_id, node_secret=secret, pairing_code=code, approval="pending")
 
 
@@ -665,9 +767,40 @@ def set_approval(node_id: uuid.UUID, approval: str) -> Node:
     return node_from_row(updated)
 
 
+MAX_PAIRING_FAILURES = 5
+
+
+def normalize_pairing_code(code: str) -> str:
+    return "".join(ch for ch in code.upper() if ch.isalnum())
+
+
 @app.post("/api/v1/nodes/{node_id}/approve", response_model=Node)
-def approve_node(node_id: uuid.UUID, authorization: str | None = Header(default=None)) -> Node:
+def approve_node(node_id: uuid.UUID, body: Approval, authorization: str | None = Header(default=None)) -> Node:
+    """Approve a pending machine. The admin must type the code shown on that machine: the coordinator never
+    displays it, so approving proves the admin talked to the machine's owner."""
     auth(authorization)
+    with connection() as db:
+        row = db.execute("SELECT hostname, approval, pairing_code, pairing_failures FROM nodes WHERE node_id=?",
+                         (str(node_id),)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Node not found")
+        if row["approval"] != "pending":
+            raise HTTPException(409, f"Node is {row['approval']}, not pending")
+        expected = normalize_pairing_code(row["pairing_code"] or "")
+        matches = bool(expected) and hmac.compare_digest(normalize_pairing_code(body.pairing_code), expected)
+        if not matches:
+            # Record the failure before raising: an exception inside this block would roll it back.
+            failures = row["pairing_failures"] + 1
+            db.execute("UPDATE nodes SET pairing_failures=? WHERE node_id=?", (failures, str(node_id)))
+            audit(db, "admin", "approve-failed", str(node_id), f"{row['hostname']}: wrong pairing code ({failures})")
+            if failures >= MAX_PAIRING_FAILURES:
+                db.execute("UPDATE nodes SET approval='revoked' WHERE node_id=?", (str(node_id),))
+                audit(db, "coordinator", "revoke", str(node_id), "too many wrong pairing codes")
+    if not matches:
+        if failures >= MAX_PAIRING_FAILURES:
+            raise HTTPException(403, "Too many wrong pairing codes; this enrollment was rejected. "
+                                     "The machine must enroll again.")
+        raise HTTPException(403, "Pairing code does not match; not approved")
     return set_approval(node_id, "approved")
 
 
@@ -715,11 +848,12 @@ def submit_job(request: JobRequest, authorization: str | None = Header(default=N
         maintain(db)
         db.execute("""INSERT INTO jobs (job_id, name, required_cpu_cores, required_memory_bytes, timeout_seconds,
             submitted_at, status, bundle_sha256, command_json, input_json, requirements, setup_json, image,
-            env_json, group_id, group_index) VALUES (?,?,?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?)""", (
+            languages_json, env_json, group_id, group_index) VALUES (?,?,?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?,?)""", (
             job_id, request.name, request.required_cpu_cores, request.required_memory_bytes,
             request.timeout_seconds, now().isoformat(), request.bundle_sha256, json.dumps(request.command),
             json.dumps(request.input), request.requirements,
-            json.dumps(request.setup) if request.setup else None, request.image, json.dumps(request.env),
+            json.dumps(request.setup) if request.setup else None, request.image, json.dumps(request.languages),
+            json.dumps(request.env),
             str(request.group_id) if request.group_id else None, request.group_index))
         audit(db, "admin", "submit", job_id, f"{request.name}: {' '.join(request.command)[:200]}")
         assign_queued(db)
@@ -881,7 +1015,11 @@ def list_jobs(group_id: uuid.UUID | None = None, limit: int = Query(default=200,
                               (str(group_id), limit)).fetchall()
         else:
             rows = db.execute(f"{JOB_SELECT} ORDER BY j.submitted_at DESC LIMIT ?", (limit,)).fetchall()
-    return [job_from_row(row) for row in rows]
+        jobs = [job_from_row(row) for row in rows]
+        for job, row in zip(jobs, rows, strict=True):
+            if job.status == "queued":
+                job.waiting_reason = explain_waiting(db, row)
+    return jobs
 
 
 @app.get("/api/v1/jobs/{job_id}", response_model=Job)

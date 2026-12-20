@@ -1,0 +1,8 @@
+# mesh run examples/ten-minute
+# A CPU job that runs for a fixed time on every granted core: no packages, no setup step.
+# Shorter or longer: mesh run examples/ten-minute -- python job.py --minutes 3
+name = "ten-minute"
+command = ["python", "job.py", "--minutes", "10"]
+cpus = 6
+memory = "1GiB"
+timeout = "30m"

@@ -9,7 +9,9 @@ from pathlib import Path
 
 import psutil
 
-DEFAULT_IMAGE = "meshcompute/python-runner:0.1"
+from .languages import BASE_IMAGE, LANGUAGES, LanguageError, normalize
+
+DEFAULT_IMAGE = BASE_IMAGE
 # User input within this many seconds counts as "the owner is back" and preempts a running job.
 ACTIVITY_PREEMPT_SECONDS = 10
 
@@ -38,6 +40,20 @@ def _env_list(name: str) -> list[str]:
     return [item.strip() for item in os.getenv(name, "").split(",") if item.strip()]
 
 
+def _env_languages() -> list[str]:
+    """MESH_LANGUAGES: 'all' (default), 'none', or a list such as 'python,node'."""
+    value = os.getenv("MESH_LANGUAGES", "all").strip().lower()
+    if value in ("", "all", "*"):
+        return list(LANGUAGES)
+    if value == "none":
+        return []
+    try:
+        return normalize(value)
+    except LanguageError as exc:
+        print(f"MESH_LANGUAGES: {exc}; offering no languages until it is fixed", flush=True)
+        return []
+
+
 @dataclass
 class Policy:
     idle_seconds: float = 300            # required keyboard/mouse inactivity; 0 = do not check
@@ -53,6 +69,8 @@ class Policy:
     allow_setup: bool = False
     runner_image: str = DEFAULT_IMAGE
     extra_images: list[str] = field(default_factory=list)
+    # Languages this machine builds job images for, on first use (see languages.py).
+    languages: list[str] = field(default_factory=lambda: list(LANGUAGES))
     max_job_seconds: int = 12 * 3600
     max_job_disk_bytes: int = 20 * 1024**3
     max_env_cache_bytes: int = 30 * 1024**3
@@ -82,6 +100,7 @@ class Policy:
             allow_setup=_env_bool("MESH_ALLOW_SETUP", False),
             runner_image=os.getenv("MESH_RUNNER_IMAGE", DEFAULT_IMAGE),
             extra_images=_env_list("MESH_ALLOWED_IMAGES"),
+            languages=_env_languages(),
             max_job_seconds=int(_env_float("MESH_MAX_JOB_HOURS", 12) * 3600),
             max_job_disk_bytes=int(_env_float("MESH_MAX_JOB_DISK_GB", 20) * 1024**3),
             max_env_cache_bytes=int(_env_float("MESH_MAX_ENV_CACHE_GB", 30) * 1024**3),

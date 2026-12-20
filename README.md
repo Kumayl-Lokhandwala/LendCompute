@@ -131,9 +131,37 @@ the Apple GPU.
 | `MESH_JOB_ID`, `MESH_ATTEMPT` | Identifiers |
 
 The working directory is a writable copy of your project. `HOME` and `TMPDIR` are scratch space that is
-discarded. Jobs run in `meshcompute/python-runner` (Python 3.12, with `bash`). Owners can allow other
-images with `MESH_ALLOWED_IMAGES`, and jobs choose one with `image = "..."`. Commands aren't limited to
-Python.
+discarded.
+
+### Languages
+
+Workers start with a small **base image** (Debian plus git, curl, wget, jq, sqlite3, zip; about 230 MB,
+no programming languages). Each job says which languages it needs, and a worker builds an image with
+exactly those toolchains **the first time a job asks for them**, then reuses it:
+
+| Language | Name | Toolchain |
+|---|---|---|
+| Python | `python` | Python 3.12, pip, venv |
+| JavaScript | `node` | Node.js LTS, npm, npx |
+| Go | `go` | latest Go |
+| Rust | `rust` | stable Rust and Cargo |
+| Java | `java` | OpenJDK 21 |
+| C / C++ | `c` | gcc, g++, make, pkg-config |
+
+You rarely name them yourself: `mesh run` reads the command (`node bench.js` → node, `cargo run` → rust,
+`sh -c "javac Main.java && java Main"` → java, `make` or `bash run.sh` → what the Makefile or script
+calls, a `requirements` file → python) and prints what it picked. To choose, pass
+`--lang python,c` (or `--lang none` for just the CLI tools), or set `languages = ["python", "c"]` in
+`mesh.toml`. Images are layered on the base, so the base is stored once. On top of it, Python adds about
+40 MB, Node.js 170 MB, C/C++ and Go 250 MB each, Java 310 MB and Rust 790 MB (it needs the C linker
+too); a first build takes from under a minute to a few minutes, depending on the connection. Workers can build images in advance with `./scripts/setup-worker.sh --prebuild python,node`,
+and `uv run mesh-agent dockerfile python node` prints exactly what a worker would build.
+
+Owners choose what their machine builds with `MESH_LANGUAGES` (default `all`; e.g. `python,node`, or
+`none`). The coordinator only sends a job to machines that offer its languages; otherwise `mesh jobs`
+shows why it waits. Jobs have no network at run time, so dependencies must be vendored in the project,
+or installed by the setup step (Python `requirements`, or a `setup` command). Owners can also allow other
+images with `MESH_ALLOWED_IMAGES`, and jobs pick one with `image = "..."` instead of `languages`.
 
 ## Reliability
 
@@ -152,7 +180,7 @@ Python.
 coordinator/app/   FastAPI coordinator: approval, scheduling, bundles, outputs, checkpoints, logs, audit
 agent/mesh_agent/  worker agent: policy (idle/AC/hours), runtime (Docker/Podman), executor (setup/run)
 cli/mesh_cli/      mesh CLI, terminal dashboard (Textual), Python SDK, setup wizard
-containers/runner/ the job image
+agent/mesh_agent/languages.py   base and language images (generated Dockerfiles)
 examples/          hello, sweep (mesh map), sdk_pi.py (SDK), tiny-llm (training with checkpoints)
 scripts/           one-command setup/start for macOS, Linux, Windows
 docs/              TAILSCALE_SETUP.md (setup), REMOTE_ACCESS_PLAN.md (security plan)

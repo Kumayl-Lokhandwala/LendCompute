@@ -1,0 +1,172 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  /* Apple's SF Pro on Apple devices (via the system font), Inter everywhere else. */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", var(--font-inter),
+    "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, var(--font-geist-mono), Consolas, monospace;
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --color-brand: var(--brand);
+  --color-brand-2: var(--brand-2);
+  --color-brand-mid: var(--brand-mid);
+  --color-glow: var(--glow);
+  --color-shadow: var(--shadow);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+  --animate-marquee: marquee var(--duration) infinite linear;
+  --animate-marquee-vertical: marquee-vertical var(--duration) linear infinite;
+  --animate-shiny-text: shiny-text 8s infinite;
+  @keyframes marquee {
+    from {
+      transform: translateX(0);
+    }
+    to {
+      transform: translateX(calc(-100% - var(--gap)));
+    }
+  }
+  @keyframes marquee-vertical {
+    from {
+      transform: translateY(0);
+    }
+    to {
+      transform: translateY(calc(-100% - var(--gap)));
+    }
+  }
+  @keyframes shiny-text {
+    0%,
+    90%,
+    100% {
+      background-position: calc(-100% - var(--shiny-width)) 0;
+    }
+    30%,
+    60% {
+      background-position: calc(100% + var(--shiny-width)) 0;
+    }
+  }
+}
+
+/* Light and dark palettes with the same variables, so every component follows the theme.
+   --brand / --brand-mid / --brand-2 are the accent gradient; --spot-* and --glow are soft background
+   lights; --shadow tints drop shadows. Code and terminal blocks add the `dark` class to stay dark in
+   both themes. */
+:root {
+  --radius: 0.75rem;
+  --background: oklch(0.985 0.002 265);
+  --foreground: oklch(0.2 0.012 265);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.2 0.012 265);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.2 0.012 265);
+  --primary: oklch(0.2 0.012 265);
+  --primary-foreground: oklch(0.985 0.002 265);
+  --secondary: oklch(0.955 0.004 265);
+  --secondary-foreground: oklch(0.2 0.012 265);
+  --muted: oklch(0.955 0.004 265);
+  --muted-foreground: oklch(0.47 0.015 265);
+  --accent: oklch(0.945 0.005 265);
+  --accent-foreground: oklch(0.2 0.012 265);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.2 0.012 265 / 10%);
+  --input: oklch(0.2 0.012 265 / 14%);
+  --ring: oklch(0.55 0.13 225);
+  --brand: oklch(0.56 0.13 222);
+  --brand-mid: oklch(0.52 0.16 260);
+  --brand-2: oklch(0.52 0.2 292);
+  --spot-1: oklch(0.7 0.12 215 / 0.16);
+  --spot-2: oklch(0.65 0.14 265 / 0.1);
+  --spot-3: oklch(0.6 0.16 292 / 0.08);
+  --glow: oklch(0.7 0.1 240 / 0.12);
+  --shadow: oklch(0.2 0.03 265 / 0.08);
+  color-scheme: light;
+}
+
+.dark {
+  --background: oklch(0.135 0.006 265);
+  --foreground: oklch(0.97 0.003 265);
+  --card: oklch(0.17 0.006 265);
+  --card-foreground: oklch(0.97 0.003 265);
+  --popover: oklch(0.17 0.006 265);
+  --popover-foreground: oklch(0.97 0.003 265);
+  --primary: oklch(0.97 0.003 265);
+  --primary-foreground: oklch(0.16 0.006 265);
+  --secondary: oklch(0.22 0.007 265);
+  --secondary-foreground: oklch(0.97 0.003 265);
+  --muted: oklch(0.22 0.007 265);
+  --muted-foreground: oklch(0.7 0.012 265);
+  --accent: oklch(0.24 0.008 265);
+  --accent-foreground: oklch(0.97 0.003 265);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 9%);
+  --input: oklch(1 0 0 / 14%);
+  --ring: oklch(0.78 0.13 210);
+  --brand: oklch(0.82 0.13 205);
+  --brand-mid: oklch(0.8 0.12 245);
+  --brand-2: oklch(0.72 0.16 290);
+  --spot-1: oklch(0.86 0.1 205 / 0.1);
+  --spot-2: oklch(0.8 0.12 260 / 0.07);
+  --spot-3: oklch(0.75 0.14 290 / 0.05);
+  --glow: oklch(0.6 0.12 250 / 0.1);
+  --shadow: oklch(0 0 0 / 0.45);
+  color-scheme: dark;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 5rem;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-feature-settings: "kern", "liga", "calt";
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: color-mix(in oklch, var(--brand) 30%, transparent);
+  }
+}
+
+@utility text-gradient {
+  background-image: linear-gradient(100deg, var(--brand) 10%, var(--brand-mid) 45%, var(--brand-2) 90%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+@utility text-balance-pretty {
+  text-wrap: balance;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}

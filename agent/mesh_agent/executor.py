@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .languages import build_command, describe, dockerfile, image_for, normalize
 from .policy import Policy, state_dir
 from .runtime import JOB_LABEL, Runtime
 
@@ -41,6 +42,7 @@ TAIL_BYTES = 16_384
 MAX_LOCAL_LOG_BYTES = 200 * 1024**2
 CHECKPOINT_SYNC_SECONDS = float(os.getenv("MESH_CHECKPOINT_SYNC_SECONDS", "600"))
 SETUP_TIMEOUT_SECONDS = float(os.getenv("MESH_SETUP_TIMEOUT_MINUTES", "30")) * 60
+IMAGE_BUILD_TIMEOUT_SECONDS = float(os.getenv("MESH_IMAGE_BUILD_MINUTES", "30")) * 60
 MAX_EXTRACT_BYTES = 4 * 1024**3
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RESERVED_ENV = {"PATH", "HOME", "VIRTUAL_ENV", "PYTHONPATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "USER"}
@@ -67,6 +69,15 @@ _ENVS_IN_USE: dict[Path, int] = {}
 def _env_lock(key: str) -> threading.Lock:
     with _ENV_GUARD:
         return _ENV_KEY_LOCKS.setdefault(key, threading.Lock())
+
+
+_BUILD_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _build_lock(tag: str) -> threading.Lock:
+    """Jobs needing the same language image wait for one build instead of building it twice."""
+    with _ENV_GUARD:
+        return _BUILD_LOCKS.setdefault(tag, threading.Lock())
 
 
 def _use_env(path: Path, delta: int) -> None:
@@ -266,7 +277,8 @@ class JobRun:
     def __init__(self, job: dict, runtime: Runtime, policy: Policy, api: JobAPI, cancel: threading.Event):
         self.job, self.runtime, self.policy, self.api, self.cancel = job, runtime, policy, api, cancel
         self.job_id = job["job_id"]
-        self.image = job.get("image") or policy.runner_image
+        self.languages = normalize(job.get("languages") or [])
+        self.image = job.get("image") or (image_for(self.languages) if self.languages else policy.runner_image)
         self.cpus = max(1, int(job["required_cpu_cores"]))
         self.memory = int(job["required_memory_bytes"])
         self.timeout = min(int(job.get("timeout_seconds") or 3600), policy.max_job_seconds)
@@ -375,6 +387,17 @@ class JobRun:
 
     # -- phases
     def ensure_image(self) -> None:
+        if self.languages and not self.job.get("image"):
+            missing = [name for name in self.languages if name not in self.policy.languages]
+            if missing:
+                raise ValueError(f"this machine doesn't offer {', '.join(missing)} (MESH_LANGUAGES)")
+            with _build_lock(self.image):
+                if not self.runtime.image_exists(self.image):
+                    self.note(f"building the image for {describe(self.languages)}: the first job here that "
+                              "needs it, so this takes a few minutes; later jobs reuse it")
+                    self.build_image(dockerfile(self.languages, base=self.policy.runner_image))
+                    self.note(f"built image {self.image}")
+            return
         if self.image not in self.policy.allowed_images:
             raise ValueError(f"image {self.image} is not allowed on this machine")
         if self.runtime.image_exists(self.image):
@@ -384,6 +407,29 @@ class JobRun:
         self.note(f"pulling allowed image {self.image}")
         if not self.runtime.pull(self.image):
             raise ValueError(f"could not pull image {self.image}")
+
+    def build_image(self, text: str) -> None:
+        """Build a language image on the host (the engine downloads toolchains; jobs never get network)."""
+        assert self.paths is not None
+        command, context = build_command(self.runtime.cmd, self.image, text)
+        with context, self.paths.log.open("ab") as log:
+            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
+            deadline = time.monotonic() + IMAGE_BUILD_TIMEOUT_SECONDS
+            while process.poll() is None:
+                if self.cancel.is_set() or time.monotonic() > deadline:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                    if self.cancel.is_set():
+                        raise JobPreempted()
+                    raise ValueError(f"building the image took over {IMAGE_BUILD_TIMEOUT_SECONDS / 60:.0f} minutes "
+                                     "(MESH_IMAGE_BUILD_MINUTES)")
+                time.sleep(0.5)
+        if process.returncode != 0:
+            raise ValueError(f"building image {self.image} failed (exit code {process.returncode}); see the job log")
 
     def prepare_environment(self) -> Path | None:
         """Run the setup phase if the job needs one; return the cached environment directory."""

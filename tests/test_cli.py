@@ -16,6 +16,7 @@ from mesh_cli.bundle import (
     parse_duration,
     parse_memory,
 )
+from mesh_cli.client import MeshError
 from mesh_cli.tui import MeshDashboard
 
 
@@ -195,8 +196,7 @@ class FakeClient:
     def nodes(self):
         return [{"node_id": "n1" + "0" * 34, "hostname": "friend-laptop", "approval": "pending", "status": "online",
                  "current_job_ids": [], "accepting_jobs": False, "availability_reason": "", "container_runtime":
-                 "docker", "cpu_logical_cores": 8, "total_ram_bytes": 16 * 1024**3, "cpu_utilization_percent": 3.0,
-                 "pairing_code": "ABCD-1234"}]
+                 "docker", "cpu_logical_cores": 8, "total_ram_bytes": 16 * 1024**3, "cpu_utilization_percent": 3.0}]
 
     def jobs(self, limit=200):
         return [{"job_id": "j1" + "0" * 34, "name": "train", "status": "running", "node_hostname": "friend-laptop",
@@ -210,7 +210,10 @@ class FakeClient:
         data = b"epoch 1 loss 2.31\nepoch 2 loss 1.97\n"
         return (data[offset:], len(data), "running")
 
-    def approve(self, node_id):
+    def approve(self, node_id, pairing_code):
+        # Stands in for the coordinator, which is where the code is checked.
+        if pairing_code.replace("-", "").upper() != "ABCD1234":
+            raise MeshError("Pairing code does not match; not approved")
         self.approved.append(node_id)
 
     def cancel(self, job_id):
@@ -224,6 +227,8 @@ async def test_dashboard_shows_cluster_and_approves_with_pairing_code():
         await pilot.pause(0.5)
         nodes = app.query_one("#nodes")
         assert nodes.row_count == 1
+        shown = " ".join(str(cell) for cell in nodes.get_row_at(0))
+        assert "ABCD" not in shown
         assert "awaiting approval" in str(app.query_one("#summary").render())
         await pilot.press("a")
         await pilot.pause(0.2)
@@ -296,3 +301,48 @@ def test_tailscale_status_parsing(monkeypatch):
     assert setup.tailscale_status() == {"running": True, "dns_name": "box.tail12.ts.net", "ips": ["100.64.1.2"]}
     monkeypatch.setattr(setup, "tailscale_executable", lambda: None)
     assert setup.tailscale_status() is None
+
+
+class TwoJobClient(FakeClient):
+    """Your report: a queued job above a finished one. Refreshing must not switch or repeat the log."""
+
+    def jobs(self, limit=200):
+        return [{"job_id": "q1" + "0" * 34, "name": "tiny-llm", "status": "queued", "node_hostname": None,
+                 "attempts": 0, "error": None, "exit_code": None, "output_sha256": None,
+                 "waiting_reason": "EDITH: accepts jobs up to 3h, job asks for 6h"},
+                {"job_id": "h1" + "0" * 34, "name": "hello", "status": "completed", "node_hostname": "EDITH",
+                 "attempts": 1, "error": None, "exit_code": 0, "output_sha256": None}]
+
+    def logs(self, job_id, offset=0):
+        data = b"hello log line\n" if job_id.startswith("h1") else b""
+        return (data[offset:], len(data), "completed")
+
+
+async def test_dashboard_refresh_keeps_selected_log_and_shows_waiting_reason():
+    app = MeshDashboard(TwoJobClient(), refresh_seconds=60)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.press("2")
+        await pilot.pause(0.5)
+        table = app.query_one("#jobs")
+        assert "3h" in str(table.get_row_at(0)[-1])
+        table.focus()
+        await pilot.press("down")
+        await pilot.pause(0.5)
+        for _ in range(4):
+            app.action_refresh()
+            await pilot.pause(0.3)
+        assert app.log_job == "h1" + "0" * 34
+        lines = [str(line.text) for line in app.query_one("#log").lines]
+        assert lines[0].startswith("hello")
+        assert sum("hello log line" in line for line in lines) == 1
+
+
+async def test_dashboard_drops_log_answers_for_a_job_no_longer_selected():
+    app = MeshDashboard(TwoJobClient(), refresh_seconds=60)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await pilot.pause(0.5)
+        app.log_job, app.log_offset = "q1" + "0" * 34, 0
+        app.show([], TwoJobClient().jobs(), [], ("h1" + "0" * 34, 0, (b"hello log line\n", 15, "completed")))
+        await pilot.pause(0.1)
+        assert not any("hello log line" in str(line.text) for line in app.query_one("#log").lines)
+        assert app.log_offset == 0

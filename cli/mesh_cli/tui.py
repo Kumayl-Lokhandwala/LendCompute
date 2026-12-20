@@ -123,7 +123,7 @@ class MeshDashboard(App):
     def on_mount(self) -> None:
         self.sub_title = self.client.url
         self.query_one("#nodes", DataTable).add_columns(
-            "Host", "Approval", "Status", "Sharing", "Runtime", "Cores", "RAM GiB", "CPU %", "Pairing code")
+            "Host", "Approval", "Status", "Sharing", "Runtime", "Cores", "RAM GiB", "CPU %")
         self.query_one("#jobs", DataTable).add_columns("Job", "Name", "Status", "Node", "Tries", "Result")
         self.query_one("#audit-table", DataTable).add_columns("When (UTC)", "Actor", "Action", "Target", "Detail")
         self.query_one("#log", RichLog).write("Select a job to see its log.")
@@ -138,14 +138,16 @@ class MeshDashboard(App):
     def fetch(self) -> None:
         try:
             nodes, jobs, audit = self.client.nodes(), self.client.jobs(limit=200), self.client.audit(100)
-            log = self.client.logs(self.log_job, self.log_offset) if self.log_job else None
+            # Remember which job and offset this log request was for: the selection can change while it runs.
+            log_job, log_offset = self.log_job, self.log_offset
+            log = (log_job, log_offset, self.client.logs(log_job, log_offset)) if log_job else None
         except MeshError as exc:
             self.call_from_thread(self.query_one("#summary", Static).update, Text(f"⚠ {exc}", style="red"))
             return
         self.call_from_thread(self.show, nodes, jobs, audit, log)
 
     def show(self, nodes: list[dict], jobs: list[dict], audit: list[dict],
-             log: tuple[bytes, int, str] | None) -> None:
+             log: tuple[str, int, tuple[bytes, int, str]] | None) -> None:
         self.nodes = {node["node_id"]: node for node in nodes}
         self.jobs = {job["job_id"]: job for job in jobs}
         ready = [n for n in nodes if n["status"] == "online" and n["approval"] == "approved"]
@@ -165,20 +167,24 @@ class MeshDashboard(App):
                 sharing = "ready" if node["accepting_jobs"] else (node["availability_reason"] or "—")
             node_rows.append((node["node_id"], node["hostname"], styled(node["approval"]), styled(node["status"]),
                               sharing[:40], node.get("container_runtime") or "—", str(node["cpu_logical_cores"]),
-                              gib(node["total_ram_bytes"]), f"{node['cpu_utilization_percent']:.0f}",
-                              Text(node["pairing_code"] or "", style="bold yellow")
-                              if node["approval"] == "pending" else ""))
+                              gib(node["total_ram_bytes"]), f"{node['cpu_utilization_percent']:.0f}"))
         self._fill("#nodes", node_rows)
         job_rows = []
         for job in jobs:
             outcome = job.get("error") or ("" if job.get("exit_code") is None else f"exit {job['exit_code']}")
+            if not outcome and job.get("waiting_reason"):
+                outcome = Text(job["waiting_reason"][:70], style="yellow")
+            else:
+                outcome = outcome[:70]
             job_rows.append((job["job_id"], job["job_id"][:8], job["name"][:32], styled(job["status"]),
-                             job.get("node_hostname") or "—", str(job["attempts"]), outcome[:40]))
+                             job.get("node_hostname") or "—", str(job["attempts"]), outcome))
         self._fill("#jobs", job_rows)
         self._fill("#audit-table", [(str(i), row["at"][:19].replace("T", " "), row["actor"], row["action"],
                                      (row["target"] or "")[:8], row["detail"] or "") for i, row in enumerate(audit)])
         if log is not None and self.log_job:
-            data, _size, _status = log
+            log_job, log_offset, (data, _size, _status) = log
+            if log_job != self.log_job or log_offset != self.log_offset:
+                data = b""  # a stale answer for a job (or position) no longer shown: drop it
             if data:
                 self.log_offset += len(data)
                 text = self._log_partial + data.decode("utf-8", errors="replace")
@@ -189,16 +195,23 @@ class MeshDashboard(App):
                     widget.write(line)
 
     def _fill(self, selector: str, rows: list[tuple]) -> None:
+        """Update a table without moving the selection: rebuilding it would make the cursor jump through
+        other rows (and switch the log pane to them)."""
         table = self.query_one(selector, DataTable)
+        keys = [str(row[0]) for row in rows]
+        if [key.value for key in table.rows] == keys:
+            columns = list(table.columns)
+            for key, *cells in rows:
+                for column, value in zip(columns, cells, strict=True):
+                    table.update_cell(str(key), column, value)
+            return
         selected = self._selected_key(table)
-        table.clear()
-        for key, *cells in rows:
-            table.add_row(*cells, key=key)
-        if selected is not None:
-            try:
-                table.move_cursor(row=table.get_row_index(selected))
-            except Exception:  # noqa: BLE001, S110 - the selected row disappeared; keep the cursor where it is
-                pass
+        with self.prevent(DataTable.RowHighlighted), table.prevent(DataTable.RowHighlighted):
+            table.clear()
+            for key, *cells in rows:
+                table.add_row(*cells, key=str(key))
+            if selected in keys:
+                table.move_cursor(row=keys.index(selected), animate=False)
 
     @staticmethod
     def _selected_key(table: DataTable) -> str | None:
@@ -218,6 +231,8 @@ class MeshDashboard(App):
             log.clear()
             job = self.jobs.get(key, {})
             log.write(Text(f"{job.get('name', key)} · {job.get('status', '')}", style="bold"))
+            if job.get("waiting_reason"):
+                log.write(Text(f"Waiting: {job['waiting_reason']}", style="yellow"))
             self.fetch()
 
     # ------------------------------------------------------------ actions
@@ -241,13 +256,12 @@ class MeshDashboard(App):
         def done(code: str | None) -> None:
             if code is None:
                 return
-            if code.strip().upper() != node["pairing_code"]:
-                self.notify("Pairing code does not match; not approved", severity="error")
-                return
-            self.perform(lambda: self.client.approve(node["node_id"]), f"Approved {node['hostname']}")
+            if code.strip():
+                # The coordinator checks the code; the dashboard never knows it.
+                self.perform(lambda: self.client.approve(node["node_id"], code), f"Approved {node['hostname']}")
 
-        self.push_screen(PromptScreen(f"Ask the owner of {node['hostname']} for the pairing code their agent "
-                                      "shows, and type it here:", "XXXX-XXXX"), done)
+        self.push_screen(PromptScreen(f"Ask the owner of {node['hostname']} to read you the pairing code on "
+                                      "their screen, and type it here:", "XXXX-XXXX"), done)
 
     def action_revoke(self) -> None:
         node = self._selected_node()

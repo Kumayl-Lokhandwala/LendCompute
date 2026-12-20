@@ -33,6 +33,8 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
+from mesh_agent.languages import normalize
+
 from .bundle import JobSpec, build_bundle, collect_files
 from .client import FINISHED, MeshClient, MeshError
 
@@ -142,7 +144,9 @@ class Mesh:
 
     def _submit(self, root: Path, files: list[Path] | None, spec: JobSpec, name: str,
                 extra: dict[str, bytes] | None = None, inputs: list[Any] | None = None) -> list[JobHandle]:
-        bundle = build_bundle(root, collect_files(root, files, spec.exclude), extra)
+        collected = collect_files(root, files, spec.exclude)
+        spec.resolve_languages(root, collected)
+        bundle = build_bundle(root, collected, extra)
         self.client.upload_bundle(bundle)
         base = spec.request(bundle.sha256, name)
         if inputs is None:
@@ -156,7 +160,7 @@ class Mesh:
             command: list[str] | str | None = None, cpus: int | None = None, memory: str | int | None = None,
             timeout: str | int | None = None, requirements: str | None = None,
             setup: list[str] | str | None = None, image: str | None = None, env: dict[str, str] | None = None,
-            name: str | None = None) -> JobHandle:
+            name: str | None = None, languages: list[str] | str | None = None) -> JobHandle:
         """Run a script, or a whole project folder (with its mesh.toml), on a free machine."""
         root = Path(project or (Path(script).parent if script else ".")).resolve()
         spec = JobSpec.load(root)
@@ -168,7 +172,8 @@ class Mesh:
         elif script is not None:
             spec.command = ["python", Path(script).resolve().relative_to(root).as_posix()]
         for key, value in (("cpus", cpus), ("memory", memory), ("timeout", timeout),
-                           ("requirements", requirements), ("image", image), ("name", name)):
+                           ("requirements", requirements), ("image", image), ("name", name),
+                           ("languages", languages)):
             if value is not None:
                 setattr(spec, key, value)
         if setup is not None:
@@ -195,6 +200,8 @@ class Mesh:
         spec = JobSpec.load(root)
         spec.command, spec.cpus, spec.memory, spec.timeout = ["python", ENTRY_NAME], cpus, memory, timeout
         spec.requirements, spec.image = requirements or spec.requirements, image or spec.image
+        if not spec.image:
+            spec.languages = sorted({"python", *(normalize(spec.languages) if spec.languages else [])})
         spec.env.update(env or {})
         module = module_file.relative_to(root).as_posix()
         payloads = [{"module": module, "function": fn.__name__, "arg": item} for item in items]
