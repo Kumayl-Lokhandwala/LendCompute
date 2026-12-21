@@ -28,12 +28,12 @@ setup = ["python", "prepare.py"]`,
     icon: SlidersHorizontal,
     label: "Hyperparameter sweeps",
     title: "Try fifty configs at once instead of one at a time",
-    body: "Put one config per line and MeshCompute packs the jobs onto every free machine. Results come back in input order as JSON lines, ready for pandas.",
+    body: "Put one config per line and MeshCompute packs the jobs onto every free machine, whatever the sweep is written in. Results come back in input order as JSON lines.",
     points: ["One job per input line", "Spread across all idle machines", "results.jsonl in input order"],
     file: "terminal",
     shell: true,
     code: `# grid.jsonl: {"lr": 0.1, "depth": 4} … one config per line
-mesh map sweep.py --inputs grid.jsonl --cpus 2 --memory 1GiB`,
+mesh map ./tuner --inputs grid.jsonl --cpus 2 -- cargo run --release`,
   },
   {
     id: "batch",
@@ -44,8 +44,8 @@ mesh map sweep.py --inputs grid.jsonl --cpus 2 --memory 1GiB`,
     points: ["Bundles up to 512 MiB, deduplicated", "Each job reads its shard from $MESH_INPUT", "Outputs downloaded automatically"],
     file: "terminal",
     shell: true,
-    code: `# shards.txt: one shard name per line
-mesh map process.py --inputs shards.txt --cpus 1`,
+    code: `# files.txt: one file name per line
+mesh map ./thumbnails --inputs files.txt -- node resize.js`,
   },
   {
     id: "simulations",
@@ -53,17 +53,17 @@ mesh map process.py --inputs shards.txt --cpus 1`,
     label: "Simulations",
     title: "Monte Carlo, agent-based models, solvers",
     body: "CPU-heavy, embarrassingly parallel work is the sweet spot. Each job uses every core it's granted through $MESH_CPUS.",
-    points: ["OMP and MKL thread counts set for you", "Fixed time or fixed work", "Resumes from checkpoints if interrupted"],
-    file: "examples/ten-minute",
+    points: ["OpenMP thread counts set for you", "Fixed time or fixed work", "Resumes from checkpoints if interrupted"],
+    file: "terminal",
     shell: true,
-    code: `mesh run examples/ten-minute
-# estimating pi on 6 cores for 10 minutes
+    code: `mesh run ./nbody -- make run      # C++, compiled on the worker
+mesh run examples/ten-minute      # Python, 10 minutes on 6 cores
 # done: pi ≈ 3.14159436 from 7,027,200,000 samples`,
   },
   {
     id: "anything",
     icon: Code2,
-    label: "Beyond Python",
+    label: "Any language",
     title: "Seven languages, built on demand",
     body: "Workers start small and build a toolchain the first time a job needs it: Python, Node.js, C, C++, Go, Rust or Java. The CLI works out which ones from your command.",
     points: ["Python 3.12 · Node.js · Go · Rust · Java 21", "gcc, g++ and make for C and C++", "Owners choose what their machine builds"],

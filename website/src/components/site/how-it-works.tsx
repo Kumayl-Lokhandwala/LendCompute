@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Laptop, Send, Server, ShieldCheck, TerminalSquare, UserPlus } from "lucide-react";
+import { CheckCircle2, Laptop, Monitor, Send, Server, ShieldCheck, TerminalSquare, UserPlus } from "lucide-react";
 import { forwardRef, useRef } from "react";
 
 import { SectionHeading } from "@/components/site/section-heading";
@@ -37,7 +37,7 @@ const steps = [
   {
     icon: UserPlus,
     title: "Friends join",
-    body: "They install Tailscale and Docker or Podman, clone the repo and run the worker setup. It prints a pairing code.",
+    body: "They accept your Tailscale share invite, install Docker or Podman, clone the repo and run the worker setup. It prints a pairing code.",
   },
   {
     icon: ShieldCheck,
@@ -47,7 +47,7 @@ const steps = [
   {
     icon: Send,
     title: "Send work",
-    body: "mesh run, mesh map or the Python SDK. Logs stream live; outputs come back to your folder.",
+    body: "mesh run or mesh map with any command, in any of seven languages. Logs stream live; outputs come back to your folder.",
   },
 ];
 
@@ -72,14 +72,20 @@ export function HowItWorks() {
 
         <div
           ref={container}
-          className="relative mx-auto mt-16 flex max-w-4xl items-center justify-between overflow-hidden rounded-3xl border bg-[radial-gradient(ellipse_at_center,var(--glow),transparent_70%)] px-6 py-14 sm:px-16"
+          className="relative mx-auto mt-16 flex max-w-4xl items-center justify-between overflow-hidden rounded-3xl border bg-[radial-gradient(ellipse_at_center,var(--glow),transparent_70%)] px-6 pt-14 pb-28 sm:px-16 sm:pb-14"
         >
-          <Node ref={you} label="You" sub="mesh CLI · SDK">
-            <TerminalSquare className="size-6 text-brand" strokeWidth={1.6} />
-          </Node>
-          <Node ref={coordinator} label="Coordinator" sub="on your machine" className="size-16 sm:size-20">
-            <Server className="size-7 text-foreground" strokeWidth={1.5} />
-          </Node>
+          {/* The CLI and the coordinator run on the same machine: yours. */}
+          <div className="relative flex items-center gap-10 rounded-2xl border border-dashed border-foreground/15 px-4 pt-8 pb-4 sm:gap-24 sm:px-6">
+            <span className="absolute top-2.5 left-4 text-[10px] tracking-[0.16em] text-muted-foreground/70 uppercase">
+              Your machine
+            </span>
+            <Node ref={you} label="mesh CLI" sub="and dashboard">
+              <TerminalSquare className="size-6 text-brand" strokeWidth={1.6} />
+            </Node>
+            <Node ref={coordinator} label="Coordinator" sub="queue · approvals" className="size-16 sm:size-20">
+              <Server className="size-7 text-foreground" strokeWidth={1.5} />
+            </Node>
+          </div>
           <div className="flex flex-col gap-7">
             <Node ref={friendA} label="Sam's laptop" sub="6 cores shared">
               <Laptop className="size-6 text-muted-foreground" strokeWidth={1.6} />
@@ -88,15 +94,16 @@ export function HowItWorks() {
               <Laptop className="size-6 text-muted-foreground" strokeWidth={1.6} />
             </Node>
             <Node ref={friendC} label="Leo's desktop" sub="overnight only">
-              <Laptop className="size-6 text-muted-foreground" strokeWidth={1.6} />
+              <Monitor className="size-6 text-muted-foreground" strokeWidth={1.6} />
             </Node>
           </div>
           <AnimatedBeam containerRef={container} fromRef={you} toRef={coordinator} duration={4} {...beam} />
-          <AnimatedBeam containerRef={container} fromRef={friendA} toRef={coordinator} curvature={-50} reverse duration={5} {...beam} />
-          <AnimatedBeam containerRef={container} fromRef={friendB} toRef={coordinator} reverse duration={5} delay={0.6} {...beam} />
-          <AnimatedBeam containerRef={container} fromRef={friendC} toRef={coordinator} curvature={50} reverse duration={5} delay={1.2} {...beam} />
-          <div className="absolute inset-x-0 bottom-4 text-center text-[11px] tracking-[0.16em] text-muted-foreground/60 uppercase">
-            Private tailnet · WireGuard-encrypted · Zero open ports
+          {/* Workers connect out to the coordinator and pull work; nothing ever connects to a laptop. */}
+          <AnimatedBeam containerRef={container} fromRef={friendA} toRef={coordinator} curvature={-50} duration={5} {...beam} />
+          <AnimatedBeam containerRef={container} fromRef={friendB} toRef={coordinator} duration={5} delay={0.6} {...beam} />
+          <AnimatedBeam containerRef={container} fromRef={friendC} toRef={coordinator} curvature={50} duration={5} delay={1.2} {...beam} />
+          <div className="absolute inset-x-0 bottom-4 px-4 text-center text-[11px] tracking-[0.16em] text-muted-foreground/60 uppercase">
+            Workers connect out and pull jobs · WireGuard-encrypted · No router ports opened
           </div>
         </div>
 
@@ -114,7 +121,7 @@ export function HowItWorks() {
         </ol>
         <p className="mt-6 flex items-center justify-center gap-2 text-sm text-muted-foreground">
           <CheckCircle2 className="size-4 text-emerald-400" />
-          When the owner comes back, jobs checkpoint and resume on the next free machine.
+          When the owner comes back, the job moves to the next free machine, resuming from its last checkpoint if it saves one.
         </p>
       </div>
     </section>

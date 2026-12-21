@@ -4,12 +4,15 @@
     mesh-agent pause     stop sharing now; a running job is checkpointed and moves elsewhere
     mesh-agent resume
     mesh-agent status    show what the agent sees (runtime, idle time, policy)
+    mesh-agent stop      shut a running agent down cleanly (running jobs checkpoint and move elsewhere)
 """
 import ipaddress
+import itertools
 import json
 import os
 import platform
 import shutil
+import signal
 import sys
 import threading
 import time
@@ -20,7 +23,7 @@ from urllib.parse import urlparse
 import httpx
 import psutil
 
-from .executor import JobPreempted, JobRun
+from .executor import STOP_GRACE_SECONDS, JobPreempted, JobRun
 from .languages import LanguageError, base_dockerfile, dockerfile, image_for
 from .policy import Policy, availability, pause_path, state_dir, user_idle_seconds
 from .runtime import Runtime, detect_runtime
@@ -55,6 +58,46 @@ def insecure_url_reason(url: str) -> str | None:
 
 
 # ---------------------------------------------------------------- local state
+
+# How long a clean shutdown waits for running jobs to checkpoint and be handed back.
+DRAIN_SECONDS = STOP_GRACE_SECONDS + 90
+
+
+def pid_path() -> Path:
+    return state_dir() / "agent.pid"
+
+
+def stop_request_path() -> Path:
+    """`mesh-agent stop` creates this file; the running agent sees it within a heartbeat. A file works the
+    same on every OS (Windows has no SIGTERM to send to a console process)."""
+    return state_dir() / "stop-requested"
+
+
+def is_agent(command: list[str]) -> bool:
+    """`mesh-agent run` itself (python plus the script, or the Windows .exe), not `uv run` or a shell."""
+    names = [part.replace("\\", "/").rsplit("/", 1)[-1].lower() for part in command]  # Windows paths too
+    if not names or names[0].startswith(("uv", "sh", "bash", "zsh", "pwsh", "powershell")):
+        return False
+    return any(name in ("mesh-agent", "mesh-agent.exe") and following == "run"
+               for name, following in itertools.pairwise(names))
+
+
+def running_agent_pid() -> int | None:
+    """The pid of a live `mesh-agent run` on this machine, if any (ignores stale pid files)."""
+    try:
+        pid = int(pid_path().read_text().strip())
+        if is_agent(psutil.Process(pid).cmdline()):
+            return pid
+    except (OSError, ValueError, psutil.Error):
+        pass
+    # No pid file (e.g. started by an older version): look for one running from this folder.
+    here = str(Path.cwd().resolve())
+    for process in psutil.process_iter(["pid", "cmdline", "cwd"]):
+        info = process.info
+        if info["pid"] != os.getpid() and is_agent(info["cmdline"] or []) and info["cwd"] == here:
+            return info["pid"]
+    return None
+
 
 def credentials_path() -> Path:
     return Path(os.getenv("MESH_AGENT_STATE", str(state_dir() / "node.json")))
@@ -272,6 +315,19 @@ def run() -> None:
     url = os.getenv("MESH_COORDINATOR_URL", "http://127.0.0.1:8000").rstrip("/")
     if reason := insecure_url_reason(url):
         raise SystemExit(reason)
+    if (other := running_agent_pid()) is not None and other != os.getpid():
+        raise SystemExit(f"The worker is already running (pid {other}). Stop it with scripts/stop-worker first.")
+    state_dir().mkdir(parents=True, exist_ok=True)
+    pid_path().write_text(str(os.getpid()))
+    stop_request_path().unlink(missing_ok=True)
+    try:
+        _serve(url)
+    finally:
+        if running_agent_pid() in (None, os.getpid()):
+            pid_path().unlink(missing_ok=True)
+
+
+def _serve(url: str) -> None:
     policy = Policy.from_env()
     runtimes = RuntimeState(policy)
     runtimes.refresh(force=True)
@@ -291,8 +347,12 @@ def run() -> None:
         node_id = credentials["node_id"]
         headers = {"Authorization": f"Bearer {credentials['node_secret']}"}
         worker = Worker(url, node_id, headers, policy)
+        stopping = _install_stop_handlers(worker)
         last_notice = ""
-        while True:
+        while not stopping.is_set():
+            if stop_request_path().exists():
+                stopping.set()
+                break
             try:
                 runtimes.refresh()
                 worker.runtime = runtimes.runtime
@@ -338,6 +398,101 @@ def run() -> None:
             # Wake early when a job finishes so the next one starts right away.
             worker.slot_freed.wait(HEARTBEAT_SECONDS)
             worker.slot_freed.clear()
+        drain(worker, client, url, node_id, headers, policy, runtimes)
+
+
+def _install_stop_handlers(worker: "Worker") -> threading.Event:
+    """Ctrl+C or SIGTERM: stop cleanly. A second Ctrl+C quits at once."""
+    stopping = threading.Event()
+
+    def request(signum, _frame) -> None:
+        if stopping.is_set():
+            raise KeyboardInterrupt
+        print("\nStopping (press Ctrl+C again to quit immediately)…", flush=True)
+        stopping.set()
+        worker.slot_freed.set()
+
+    for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), request)
+    return stopping
+
+
+def drain(worker: "Worker", client: httpx.Client, url: str, node_id: str, headers: dict, policy: Policy,
+          runtimes: "RuntimeState") -> None:
+    """Take no new jobs, give running ones their checkpoint window, and hand them back to the coordinator.
+
+    Heartbeats continue meanwhile so their leases don't lapse before each job reports it was stopped.
+    """
+    stop_request_path().unlink(missing_ok=True)
+    if worker.busy:
+        print(f"Handing {len(worker.current_job_ids)} running job(s) back; each gets {STOP_GRACE_SECONDS}s "
+              "to save a checkpoint…", flush=True)
+        worker.stop()
+    deadline = time.monotonic() + DRAIN_SECONDS
+    while True:
+        data = hardware(node_id)
+        data.update(capabilities(policy, runtimes.runtime), accepting_jobs=False,
+                    availability_reason="shutting down", current_job_ids=worker.current_job_ids)
+        try:
+            client.post(f"{url}/api/v1/nodes/{node_id}/heartbeat", json=data, headers=headers)
+        except (httpx.HTTPError, OSError):
+            pass
+        if not worker.busy or time.monotonic() > deadline:
+            break
+        worker.slot_freed.wait(2)
+        worker.slot_freed.clear()
+    if worker.busy:
+        print("Some jobs did not stop in time; the coordinator will move them when their lease ends.", flush=True)
+    print("Stopped.", flush=True)
+
+
+def stop(args: list[str]) -> None:
+    """`mesh-agent stop [--force] [--timeout SECONDS]`: ask the running agent to shut down and wait."""
+    force = "--force" in args
+    timeout = DRAIN_SECONDS + 30.0
+    if "--timeout" in args:
+        try:
+            timeout = float(args[args.index("--timeout") + 1])
+        except (IndexError, ValueError):
+            raise SystemExit("usage: mesh-agent stop [--force] [--timeout SECONDS]") from None
+    pid = running_agent_pid()
+    if pid is None:
+        stop_request_path().unlink(missing_ok=True)
+        print("The worker is not running.")
+        return
+    if force:
+        _force_stop(pid)
+        return
+    state_dir().mkdir(parents=True, exist_ok=True)
+    stop_request_path().touch()
+    print(f"Asked the worker (pid {pid}) to stop. Running jobs get {STOP_GRACE_SECONDS}s to checkpoint and are "
+          "handed back…", flush=True)
+    try:
+        psutil.Process(pid).wait(timeout=timeout)
+    except psutil.TimeoutExpired:
+        raise SystemExit(f"The worker is still stopping after {timeout:.0f}s. "
+                         "Run the stop script again with --force to end it now.") from None
+    except psutil.NoSuchProcess:
+        pass
+    print("Worker stopped.")
+
+
+def _force_stop(pid: int) -> None:
+    try:
+        process = psutil.Process(pid)
+        process.terminate()
+        process.wait(timeout=15)
+    except psutil.TimeoutExpired:
+        process.kill()
+    except psutil.NoSuchProcess:
+        pass
+    stop_request_path().unlink(missing_ok=True)
+    pid_path().unlink(missing_ok=True)
+    runtime, _detail = detect_runtime()
+    killed = runtime.kill_orphans() if runtime else 0
+    print(f"Worker ended{f'; stopped {killed} job container(s)' if killed else ''}. "
+          "Its jobs move to another machine when their lease ends.")
 
 
 def status() -> None:
@@ -379,6 +534,8 @@ def main(argv: list[str] | None = None) -> None:
         print("Sharing resumed.")
     elif command == "status":
         status()
+    elif command == "stop":
+        stop(args[1:])
     elif command == "dockerfile":
         # Shows exactly what this worker would build for a job, e.g. `mesh-agent dockerfile python node`.
         try:
@@ -386,7 +543,7 @@ def main(argv: list[str] | None = None) -> None:
         except LanguageError as exc:
             raise SystemExit(str(exc)) from exc
     else:
-        raise SystemExit("usage: mesh-agent [run|pause|resume|status|dockerfile [languages...]]")
+        raise SystemExit("usage: mesh-agent [run|pause|resume|status|stop|dockerfile [languages...]]")
 
 
 if __name__ == "__main__":

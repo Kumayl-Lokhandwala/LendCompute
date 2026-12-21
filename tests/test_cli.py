@@ -346,3 +346,30 @@ async def test_dashboard_drops_log_answers_for_a_job_no_longer_selected():
         await pilot.pause(0.1)
         assert not any("hello log line" in str(line.text) for line in app.query_one("#log").lines)
         assert app.log_offset == 0
+
+
+@pytest.mark.parametrize("size", [(140, 40), (80, 24)])
+async def test_dashboard_fits_the_terminal_and_tab_keys_focus_the_table(size):
+    """One row too many gave the whole screen a scrollbar that made it jump on every tab switch."""
+    app = MeshDashboard(FakeClient(), refresh_seconds=60)
+    async with app.run_test(size=size) as pilot:
+        await pilot.pause(0.3)
+        for key, table in (("2", "jobs"), ("3", "audit-table"), ("1", "nodes"), ("1", "nodes")):
+            await pilot.press(key)
+            await pilot.pause(0.2)
+            assert app.screen.virtual_size.height <= app.screen.size.height
+            assert not app.screen.show_vertical_scrollbar
+            assert app.focused is not None and app.focused.id == table
+
+
+def test_single_files_run_in_their_language():
+    from mesh_agent.languages import detect
+    from mesh_cli.main import single_file_command
+
+    for name, language in [("a.py", "python"), ("a.js", "node"), ("a.ts", "node"), ("a.go", "go"),
+                           ("Main.java", "java"), ("a.c", "c"), ("a.cpp", "c"), ("a.rs", "rust")]:
+        command = single_file_command(name)
+        assert command[-1] == name
+        assert detect(command, files={name: None}) == [language], name
+    with pytest.raises(BundleError, match="known: .py"):
+        single_file_command("a.xyz")

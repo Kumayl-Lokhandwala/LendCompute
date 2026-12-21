@@ -35,7 +35,7 @@ export function Hero() {
         >
           <AnimatedShinyText className="inline-flex items-center gap-2 px-4 py-1.5 text-muted-foreground transition group-hover:text-foreground">
             <Sparkles className="size-3.5 text-brand" />
-            Free · Runs on Tailscale&apos;s free plan
+            Free &amp; open source · MIT licensed
             <ArrowRight className="size-3.5 transition-transform group-hover:translate-x-0.5" />
           </AnimatedShinyText>
         </a>
@@ -62,7 +62,7 @@ export function Hero() {
             </a>
           </Button>
         </div>
-        <p className="mt-5 text-xs text-muted-foreground/70">macOS · Linux · Windows &nbsp;·&nbsp; Docker or Podman &nbsp;·&nbsp; Python 3.12+</p>
+        <p className="mt-5 text-xs text-muted-foreground/70">macOS · Linux · Windows &nbsp;·&nbsp; Docker or Podman &nbsp;·&nbsp; Python, Node.js, Go, Rust, Java, C/C++</p>
 
         <HeroTerminal />
       </div>

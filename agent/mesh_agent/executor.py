@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
+from .dependencies import manifest_files
 from .languages import build_command, describe, dockerfile, image_for, normalize
 from .policy import Policy, state_dir
 from .runtime import JOB_LABEL, Runtime
@@ -47,16 +48,63 @@ MAX_EXTRACT_BYTES = 4 * 1024**3
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RESERVED_ENV = {"PATH", "HOME", "VIRTUAL_ENV", "PYTHONPATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "USER"}
 
-RUN_WRAPPER = ('umask 0000; if [ -d /job/env/venv/bin ]; then export PATH="/job/env/venv/bin:$PATH" '
-               'VIRTUAL_ENV=/job/env/venv; fi; exec "$@"')
-SETUP_WRAPPER = (
-    'umask 0000; set -e; mkdir -p /job/env/cache "$TMPDIR"; '
-    'if [ -n "$MESH_REQUIREMENTS" ]; then '
-    '  echo "[mesh] installing $MESH_REQUIREMENTS"; python -m venv /job/env/venv; '
-    '  /job/env/venv/bin/pip install --no-input --disable-pip-version-check -r "/job/src/$MESH_REQUIREMENTS"; '
-    'fi; '
-    'if [ -d /job/env/venv/bin ]; then export PATH="/job/env/venv/bin:$PATH" VIRTUAL_ENV=/job/env/venv; fi; '
-    'if [ "$#" -gt 0 ]; then echo "[mesh] running setup command"; "$@"; fi')
+# Points a job at the environment its setup step built (all read-only at run time, and offline).
+ENV_ACTIVATE = """
+if [ -d /job/env/venv/bin ]; then export PATH="/job/env/venv/bin:$PATH" VIRTUAL_ENV=/job/env/venv; fi
+if [ -d /job/env/node/node_modules ]; then
+  [ -e /job/src/node_modules ] || ln -s /job/env/node/node_modules /job/src/node_modules 2>/dev/null || true
+  export PATH="/job/env/node/node_modules/.bin:$PATH"
+fi
+if [ -d /job/env/go/mod ]; then export GOMODCACHE=/job/env/go/mod GOPROXY=off GOSUMDB=off; fi
+if [ -f /job/env/cargo/config.toml ]; then
+  mkdir -p "$HOME/.cargo" && cp /job/env/cargo/config.toml "$HOME/.cargo/config.toml"
+  [ -f /job/src/Cargo.lock ] || cp /job/env/cargo/Cargo.lock /job/src/Cargo.lock 2>/dev/null || true
+  export CARGO_NET_OFFLINE=true
+fi
+"""
+RUN_WRAPPER = 'umask 0000\n' + ENV_ACTIVATE + 'exec "$@"\n'
+# The setup step: network on, project read-only, everything it installs goes to /job/env.
+SETUP_WRAPPER = """umask 0000
+set -e
+mkdir -p /job/env/cache "$TMPDIR"
+if [ -n "$MESH_REQUIREMENTS" ]; then
+  echo "[mesh] installing $MESH_REQUIREMENTS"
+  python -m venv /job/env/venv
+  /job/env/venv/bin/pip install --no-input --disable-pip-version-check -r "/job/src/$MESH_REQUIREMENTS"
+fi
+for ecosystem in $MESH_INSTALL; do
+  case "$ecosystem" in
+  node)
+    echo "[mesh] installing npm packages from package.json"
+    mkdir -p /job/env/node
+    for file in package.json package-lock.json npm-shrinkwrap.json .npmrc; do
+      if [ -f "/job/src/$file" ]; then cp "/job/src/$file" /job/env/node/; fi
+    done
+    if [ -f /job/env/node/package-lock.json ] || [ -f /job/env/node/npm-shrinkwrap.json ]; then
+      (cd /job/env/node && npm ci --no-audit --no-fund)
+    else
+      (cd /job/env/node && npm install --no-audit --no-fund)
+    fi
+    ;;
+  go)
+    echo "[mesh] downloading Go modules from go.mod"
+    mkdir -p /job/env/go/mod
+    # -modcacherw: leave the module cache deletable, so old environments can be evicted.
+    (cd /job/src && GOMODCACHE=/job/env/go/mod GOFLAGS=-modcacherw go mod download)
+    ;;
+  rust)
+    echo "[mesh] vendoring Cargo crates from Cargo.toml"
+    # cargo vendor may write Cargo.lock, and the project is read-only here: work on a copy.
+    rm -rf /job/scratch/cargo-project && mkdir -p /job/scratch/cargo-project /job/env/cargo
+    (cd /job/src && tar --exclude=./target -cf - .) | (cd /job/scratch/cargo-project && tar -xf -)
+    (cd /job/scratch/cargo-project && cargo vendor --versioned-dirs /job/env/cargo/vendor > /job/env/cargo/config.toml)
+    cp /job/scratch/cargo-project/Cargo.lock /job/env/cargo/Cargo.lock
+    rm -rf /job/scratch/cargo-project
+    ;;
+  esac
+done
+""" + ENV_ACTIVATE + """if [ "$#" -gt 0 ]; then echo "[mesh] running setup command"; "$@"; fi
+"""
 
 
 # Several jobs can run at once on a machine: serialise building each cached environment, and never
@@ -269,7 +317,14 @@ def safe_env(env: dict) -> dict[str, str]:
 def env_cache_key(job: dict, image: str, src: Path) -> str:
     requirements = job.get("requirements")
     req_hash = sha256_file(src / requirements) if requirements and (src / requirements).is_file() else ""
-    material = json.dumps({"image": image, "requirements": req_hash, "setup": job.get("setup")}, sort_keys=True)
+    install = job.get("install") or []
+    # Any change to a manifest or lockfile means a fresh install.
+    manifests = {}
+    if install:
+        files = [path.relative_to(src).as_posix() for path in src.rglob("*") if path.is_file()]
+        manifests = {name: sha256_file(src / name) for name in manifest_files(files)}
+    material = json.dumps({"image": image, "requirements": req_hash, "setup": job.get("setup"),
+                           "install": install, "manifests": manifests}, sort_keys=True)
     return hashlib.sha256(material.encode()).hexdigest()[:32]
 
 
@@ -434,7 +489,7 @@ class JobRun:
     def prepare_environment(self) -> Path | None:
         """Run the setup phase if the job needs one; return the cached environment directory."""
         assert self.paths is not None
-        if not self.job.get("requirements") and not self.job.get("setup"):
+        if not self.job.get("requirements") and not self.job.get("setup") and not self.job.get("install"):
             return None
         if not self.policy.allow_setup:
             raise ValueError("this machine does not allow setup steps (MESH_ALLOW_SETUP)")
@@ -464,7 +519,9 @@ class JobRun:
         name = f"mesh-setup-{uuid.uuid4().hex[:12]}"
         env = {"HOME": "/job/scratch", "TMPDIR": "/job/scratch/tmp", "PIP_CACHE_DIR": "/job/pip-cache",
                "MESH_CACHE_DIR": "/job/env/cache", "MESH_REQUIREMENTS": self.job.get("requirements") or "",
-               "PYTHONUNBUFFERED": "1"}
+               "MESH_INSTALL": " ".join(self.job.get("install") or []), "PYTHONUNBUFFERED": "1",
+               # npm's download cache survives between environments, like pip's.
+               "NPM_CONFIG_CACHE": "/job/pip-cache/npm"}
         command = self.container_command(
             name, ["sh", "-c", SETUP_WRAPPER, "sh", *(self.job.get("setup") or [])], network=True,
             mounts=[(self.paths.src, "/job/src", True), (env_dir, "/job/env", False),

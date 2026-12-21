@@ -1,4 +1,4 @@
-import { Apple, Box, Container, Cpu, FlaskConical, Monitor, Network, Terminal } from "lucide-react";
+import { Apple, Binary, Box, Braces, Coffee, Cog, Container, FileCode, Hexagon, Monitor, Network, Terminal } from "lucide-react";
 
 import { Marquee } from "@/components/ui/marquee";
 
@@ -6,11 +6,15 @@ const items = [
   { icon: Container, label: "Docker" },
   { icon: Box, label: "Podman" },
   { icon: Network, label: "Tailscale" },
-  { icon: Terminal, label: "Python 3.12+" },
-  { icon: FlaskConical, label: "PyTorch on CPU" },
+  { icon: FileCode, label: "Python" },
+  { icon: Hexagon, label: "Node.js" },
+  { icon: Braces, label: "Go" },
+  { icon: Cog, label: "Rust" },
+  { icon: Coffee, label: "Java" },
+  { icon: Binary, label: "C / C++" },
   { icon: Apple, label: "macOS" },
   { icon: Monitor, label: "Windows (WSL 2)" },
-  { icon: Cpu, label: "Linux" },
+  { icon: Terminal, label: "Linux" },
 ];
 
 export function WorksWith() {

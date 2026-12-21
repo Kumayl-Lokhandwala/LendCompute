@@ -76,15 +76,16 @@ export function Features() {
             <CardTitle
               icon={Split}
               title="Fan out with mesh map"
-              body="One job per input line, packed across every free machine. Results return in order as JSON lines."
+              body="One job per input line, packed across every free machine. Results return in order as JSON lines, or from Python with Mesh().map()."
             />
           </Card>
           <Card className="lg:col-span-2">
-            <CardTitle icon={GitFork} title="A Python SDK" body="Map a function over a list and get the results back. Plain JSON, never pickles." />
+            <CardTitle icon={GitFork} title="Any language" body="Python, Node.js, Go, Rust, Java or C/C++. The CLI reads your command and each worker builds that toolchain on first use." />
             <pre className="dark mt-5 overflow-x-auto rounded-xl border bg-[oklch(0.15_0.007_265)] p-4 font-mono text-[12px] leading-6 text-foreground/85">
-              <span className="text-brand-2">from</span> mesh_cli <span className="text-brand-2">import</span> Mesh{"\n"}
-              results = Mesh().<span className="text-brand">map</span>({"\n"}
-              {"    "}evaluate, configs{"\n"}){"\n"}
+              <span className="text-brand">$</span> mesh run ./api -- go test ./...{"\n"}
+              <span className="text-muted-foreground">languages: Go (detected)</span>{"\n"}
+              <span className="text-brand">$</span> mesh run ./sim -- make run{"\n"}
+              <span className="text-muted-foreground">languages: C/C++ (detected)</span>{"\n"}
             </pre>
           </Card>
           <Card className="lg:col-span-2">

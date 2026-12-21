@@ -18,7 +18,7 @@ export const metadata: Metadata = {
     template: `%s · ${site.name}`,
   },
   description: site.description,
-  keywords: ["distributed computing", "idle compute", "Tailscale", "Docker", "Podman", "Python", "machine learning"],
+  keywords: ["open source", "distributed computing", "idle compute", "Tailscale", "Docker", "Podman", "Python", "Node.js", "Go", "Rust", "Java", "C++", "machine learning"],
   openGraph: {
     type: "website",
     title: `${site.name}: borrow your friends' idle compute`,

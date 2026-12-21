@@ -1,6 +1,6 @@
 ﻿"""MeshCompute coordinator: node registry, approval, scheduling, artifacts and logs.
 
-Run it bound to 127.0.0.1 and publish it to friends with `tailscale serve` (see docs/TAILSCALE_SETUP.md).
+Run it bound to 127.0.0.1 and publish it to friends with `tailscale serve` (see docs/SETUP.md).
 """
 from __future__ import annotations
 
@@ -58,6 +58,8 @@ FINISHED_STATUSES = ("completed", "failed", "cancelled")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 # Languages a job can ask for; workers build an image per set (agent/mesh_agent/languages.py).
 LANGUAGES = ("python", "node", "go", "rust", "java", "c")
+# Package managers the setup step can run (agent/mesh_agent/dependencies.py); each needs its language.
+INSTALLERS = ("node", "go", "rust")
 IMAGE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RESERVED_ENV = {"PATH", "HOME", "VIRTUAL_ENV", "PYTHONPATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "USER"}
@@ -132,6 +134,8 @@ class JobRequest(BaseModel):
     image: str | None = Field(default=None, max_length=255)
     # Languages the job needs; the worker runs it in an image with exactly those toolchains.
     languages: list[str] = Field(default_factory=list, max_length=len(LANGUAGES))
+    # Dependencies to install in the setup step: npm (node), Go modules (go), Cargo crates (rust).
+    install: list[str] = Field(default_factory=list, max_length=len(INSTALLERS))
     env: dict[str, Arg] = Field(default_factory=dict, max_length=32)
     group_id: uuid.UUID | None = None
     group_index: int | None = Field(default=None, ge=0)
@@ -144,6 +148,14 @@ class JobRequest(BaseModel):
             raise ValueError(f"unknown language {unknown[0]!r}; choose from {', '.join(LANGUAGES)}")
         return [name for name in LANGUAGES if name in value]
 
+    @field_validator("install")
+    @classmethod
+    def _install(cls, value: list[str]) -> list[str]:
+        unknown = [name for name in value if name not in INSTALLERS]
+        if unknown:
+            raise ValueError(f"can't install dependencies for {unknown[0]!r}; choose from {', '.join(INSTALLERS)}")
+        return [name for name in INSTALLERS if name in value]
+
     @model_validator(mode="after")
     def _image_or_languages(self) -> JobRequest:
         if self.image and self.languages:
@@ -151,6 +163,9 @@ class JobRequest(BaseModel):
         if self.requirements and not self.image and "python" not in self.languages:
             # pip installs the requirements, so the job needs Python whatever else it asked for.
             self.languages = [name for name in LANGUAGES if name in {"python", *self.languages}]
+        if self.install and not self.image:
+            # npm, go and cargo come with their language's image.
+            self.languages = [name for name in LANGUAGES if name in {*self.install, *self.languages}]
         return self
 
     @field_validator("bundle_sha256")
@@ -211,6 +226,7 @@ class Job(BaseModel):
     setup: list[str] | None = None
     image: str | None = None
     languages: list[str] = Field(default_factory=list)
+    install: list[str] = Field(default_factory=list)
     group_id: uuid.UUID | None = None
     group_index: int | None = None
     attempts: int = 0
@@ -257,7 +273,7 @@ NODE_COLUMNS = (
     ("allowed_images_json", "TEXT NOT NULL DEFAULT '[]'"), ("max_job_seconds", "INTEGER NOT NULL DEFAULT 0"),
     ("free_disk_bytes", "INTEGER"), ("languages_json", "TEXT NOT NULL DEFAULT '[]'"),
 )
-JOB_COLUMNS = (("languages_json", "TEXT NOT NULL DEFAULT '[]'"),)
+JOB_COLUMNS = (("languages_json", "TEXT NOT NULL DEFAULT '[]'"), ("install_json", "TEXT NOT NULL DEFAULT '[]'"))
 JOBS_SCHEMA = """CREATE TABLE IF NOT EXISTS jobs (
     job_id TEXT PRIMARY KEY, name TEXT NOT NULL, required_cpu_cores INTEGER NOT NULL,
     required_memory_bytes INTEGER NOT NULL, timeout_seconds INTEGER NOT NULL, submitted_at TEXT NOT NULL,
@@ -266,7 +282,7 @@ JOBS_SCHEMA = """CREATE TABLE IF NOT EXISTS jobs (
     setup_json TEXT, image TEXT, env_json TEXT NOT NULL DEFAULT '{}', group_id TEXT, group_index INTEGER,
     attempts INTEGER NOT NULL DEFAULT 0, lease_expires_at TEXT, exit_code INTEGER, result TEXT, error TEXT,
     output_sha256 TEXT, output_size INTEGER, checkpoint_sha256 TEXT, log_size INTEGER NOT NULL DEFAULT 0,
-    languages_json TEXT NOT NULL DEFAULT '[]'
+    languages_json TEXT NOT NULL DEFAULT '[]', install_json TEXT NOT NULL DEFAULT '[]'
 )"""
 _initialized: set[Path] = set()
 
@@ -408,6 +424,7 @@ def job_from_row(row: sqlite3.Row, model: type[Job] = Job) -> Job:
     values["command"] = json.loads(values.pop("command_json"))
     values["setup"] = json.loads(values.pop("setup_json") or "null")
     values["languages"] = json.loads(values.pop("languages_json", None) or "[]")
+    values["install"] = json.loads(values.pop("install_json", None) or "[]")
     input_value = json.loads(values.pop("input_json") or "null")
     env = json.loads(values.pop("env_json") or "{}")
     if model is ClaimedJob:
@@ -450,7 +467,7 @@ def why_node_cannot_run(node: sqlite3.Row, job: sqlite3.Row, used_cores: int, us
     if job["timeout_seconds"] > node["max_job_seconds"]:
         return (f"accepts jobs up to {_hours(node['max_job_seconds'])}, job asks for "
                 f"{_hours(job['timeout_seconds'])} (lower --timeout or raise MESH_MAX_JOB_HOURS there)")
-    if (job["requirements"] or job["setup_json"]) and not node["allow_setup"]:
+    if needs_setup(job) and not node["allow_setup"]:
         return "doesn't allow setup steps (MESH_ALLOW_SETUP=false)"
     if job["image"] and job["image"] not in json.loads(node["allowed_images_json"] or "[]"):
         return f"doesn't allow image {job['image']}"
@@ -590,6 +607,11 @@ def node_capacity(node: sqlite3.Row) -> tuple[int, int]:
     return cores, min(node["total_ram_bytes"], cap if cap is not None else node["total_ram_bytes"])
 
 
+def needs_setup(job: sqlite3.Row) -> bool:
+    """Requirements, a setup command or dependency installs: all need the network-on setup step."""
+    return bool(job["requirements"] or job["setup_json"] or json.loads(job["install_json"] or "[]"))
+
+
 def missing_languages(node: sqlite3.Row, job: sqlite3.Row) -> list[str]:
     offered = set(json.loads(node["languages_json"] or "[]"))
     return [name for name in json.loads(job["languages_json"] or "[]") if name not in offered]
@@ -603,7 +625,7 @@ def node_can_run(node: sqlite3.Row, job: sqlite3.Row, used_cores: int = 0, used_
         return False
     if not node["container_runtime"] or job["timeout_seconds"] > node["max_job_seconds"]:
         return False
-    if (job["requirements"] or job["setup_json"]) and not node["allow_setup"]:
+    if needs_setup(job) and not node["allow_setup"]:
         return False
     if missing_languages(node, job):
         return False
@@ -848,12 +870,13 @@ def submit_job(request: JobRequest, authorization: str | None = Header(default=N
         maintain(db)
         db.execute("""INSERT INTO jobs (job_id, name, required_cpu_cores, required_memory_bytes, timeout_seconds,
             submitted_at, status, bundle_sha256, command_json, input_json, requirements, setup_json, image,
-            languages_json, env_json, group_id, group_index) VALUES (?,?,?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?,?)""", (
+            languages_json, install_json, env_json, group_id, group_index)
+            VALUES (?,?,?,?,?,?, 'queued', ?,?,?,?,?,?,?,?,?,?,?)""", (
             job_id, request.name, request.required_cpu_cores, request.required_memory_bytes,
             request.timeout_seconds, now().isoformat(), request.bundle_sha256, json.dumps(request.command),
             json.dumps(request.input), request.requirements,
             json.dumps(request.setup) if request.setup else None, request.image, json.dumps(request.languages),
-            json.dumps(request.env),
+            json.dumps(request.install), json.dumps(request.env),
             str(request.group_id) if request.group_id else None, request.group_index))
         audit(db, "admin", "submit", job_id, f"{request.name}: {' '.join(request.command)[:200]}")
         assign_queued(db)

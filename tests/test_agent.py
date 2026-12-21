@@ -439,3 +439,37 @@ def test_worker_reports_preemption_and_unexpected_errors(monkeypatch):
     wait_until_idle(worker)
     assert reports[0] == {"preempted": True}
     assert "agent error" in reports[1]["error"]
+
+
+# ---------------------------------------------------------------- stopping
+
+@pytest.mark.parametrize(("command", "expected"), [
+    (["/repo/.venv/bin/python3", "/repo/.venv/bin/mesh-agent", "run"], True),
+    ([r"C:\repo\.venv\Scripts\mesh-agent.exe", "run"], True),
+    (["uv", "run", "--env-file", ".env", "mesh-agent", "run"], False),
+    (["/bin/zsh", "-c", "mesh-agent run"], False),
+    (["/repo/.venv/bin/python3", "/repo/.venv/bin/mesh-agent", "stop"], False),
+])
+def test_stop_finds_only_the_agent_process(command, expected):
+    from mesh_agent.main import is_agent
+    assert is_agent(command) is expected
+
+
+def test_stop_when_not_running_cleans_up(agent_home, capsys):
+    from mesh_agent.main import stop, stop_request_path
+    agent_home.mkdir(parents=True, exist_ok=True)
+    stop_request_path().touch()
+    stop([])
+    assert "not running" in capsys.readouterr().out
+    assert not stop_request_path().exists()
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    (["/repo/.venv/bin/python3", "-m", "coordinator.app"], True),
+    (["uv", "run", "--env-file", ".env", "python", "-m", "coordinator.app"], False),
+    (["/bin/zsh", "-c", "python -m coordinator.app"], False),
+    (["/repo/.venv/bin/python3", "-m", "coordinator.app", "stop"], False),
+])
+def test_coordinator_stop_finds_only_the_server(command, expected):
+    from coordinator.app.__main__ import _is_coordinator
+    assert _is_coordinator(command) is expected

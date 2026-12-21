@@ -29,12 +29,12 @@ export function Security() {
               description="Lending your laptop should never mean trusting the internet. MeshCompute layers network privacy, explicit consent and container isolation, and only you can submit work."
             />
             <a
-              href={githubFile("docs/REMOTE_ACCESS_PLAN.md")}
+              href={githubFile("docs/SECURITY.md")}
               target="_blank"
               rel="noreferrer"
               className="mt-8 inline-flex items-center gap-1.5 text-sm font-medium text-brand hover:underline"
             >
-              Read the threat model <ArrowUpRight className="size-4" />
+              Read the security model <ArrowUpRight className="size-4" />
             </a>
             <p className="mt-8 rounded-2xl border bg-card/40 p-5 text-sm leading-relaxed text-muted-foreground">
               <span className="font-medium text-foreground">Honest note:</span> containers reduce risk but aren&apos;t a

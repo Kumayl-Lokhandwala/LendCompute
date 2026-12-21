@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import typer
+from mesh_agent.dependencies import describe as describe_install
 from mesh_agent.languages import describe
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
@@ -57,9 +58,29 @@ def ago(stamp: str | None) -> str:
 
 # ---------------------------------------------------------------- submitting work
 
+# How `mesh run <file>` runs one source file. Compiled languages build into $HOME (scratch space; /tmp is
+# mounted noexec) and run the result.
+_COMPILE = 'mkdir -p "$HOME/bin" && {} -o "$HOME/bin/prog" "$0" && exec "$HOME/bin/prog"'
+SINGLE_FILE_RUNNERS = {
+    ".py": ["python"], ".sh": ["bash"], ".js": ["node"], ".mjs": ["node"], ".cjs": ["node"], ".ts": ["node"],
+    ".go": ["go", "run"], ".java": ["java"],
+    ".c": ["sh", "-c", _COMPILE.format("gcc -O2")], ".cpp": ["sh", "-c", _COMPILE.format("g++ -O2")],
+    ".cc": ["sh", "-c", _COMPILE.format("g++ -O2")], ".rs": ["sh", "-c", _COMPILE.format("rustc -O")],
+}
+
+
+def single_file_command(name: str) -> list[str]:
+    runner = SINGLE_FILE_RUNNERS.get(Path(name).suffix.lower())
+    if runner is None:
+        known = ", ".join(SINGLE_FILE_RUNNERS)
+        raise BundleError(f"don't know how to run {name} (known: {known}); give a command after `--`")
+    return [*runner, name]
+
+
 def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int | None, memory: str | None,
               timeout: str | None, requirements: str | None, setup: str | None, image: str | None,
-              env: list[str], lang: list[str] | None = None) -> tuple[Path, list[Path] | None, JobSpec, str]:
+              env: list[str], lang: list[str] | None = None,
+              no_install: bool = False) -> tuple[Path, list[Path] | None, JobSpec, str]:
     """Work out the project root, files and spec for `mesh run`/`mesh map`."""
     if not target.exists():
         raise BundleError(f"{target} does not exist")
@@ -74,10 +95,7 @@ def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int |
         files = [target.resolve()]
         default_name = target.stem
         if not command:
-            runners = {".py": ["python"], ".sh": ["bash"]}
-            if target.suffix not in runners:
-                raise BundleError(f"don't know how to run {target.name}; give a command after `--`")
-            spec.command = [*runners[target.suffix], target.name]
+            spec.command = single_file_command(target.name)
     if command:
         spec.command = command
     overrides = {"name": name, "cpus": cpus, "memory": memory, "timeout": timeout,
@@ -89,6 +107,8 @@ def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int |
         spec.setup = shlex.split(setup)
     if lang:
         spec.languages = [name for value in lang for name in value.split(",")]
+    if no_install:
+        spec.install = []
     for item in env:
         key, sep, value = item.partition("=")
         if not sep:
@@ -101,11 +121,16 @@ def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int |
 
 def _upload(mesh: MeshClient, root: Path, files: list[Path] | None, spec: JobSpec) -> str:
     collected = collect_files(root, files, spec.exclude)
+    install_given = spec.install is not None
     if spec.resolve_languages(root, collected):
         err.print(f"[dim]languages: {describe(spec.languages)} (detected; change with --lang or `languages` in "
                   "mesh.toml)[/dim]")
     elif not spec.image:
         err.print(f"[dim]languages: {describe(spec.languages)}[/dim]")
+    if spec.install:
+        how = "" if install_given else " (detected; skip with --no-install)"
+        err.print(f"[dim]dependencies: {describe_install(spec.install)}{how}, installed once per machine in the "
+                  "setup step (the worker's owner must allow setup steps)[/dim]")
     bundle = build_bundle(root, collected)
     uploaded = mesh.upload_bundle(bundle)
     note = "uploaded" if uploaded else "already on the coordinator"
@@ -128,6 +153,8 @@ def _fetch_outputs(mesh: MeshClient, job: dict, results: Path) -> Path | None:
 
 LangOption = typer.Option(None, "--lang", "-l", help="Languages the job needs, e.g. node or python,c "
                           "(python, node, go, rust, java, c, or none; default: detected from the command)")
+NoInstallOption = typer.Option(False, "--no-install", help="Don't install package.json / go.mod / Cargo.toml "
+                               "dependencies in the setup step (they are detected by default)")
 RunCommand = typer.Argument(None, help="Command to run, after `--` (e.g. -- python train.py --epochs 3)")
 
 
@@ -143,6 +170,7 @@ def run(
     setup: str = typer.Option(None, help="Setup command run once with network access, e.g. 'python download.py'"),
     image: str = typer.Option(None, help="Container image (must be allowed by the worker's owner)"),
     lang: list[str] = LangOption,
+    no_install: bool = NoInstallOption,
     env: list[str] = typer.Option([], "--env", "-e", help="KEY=VALUE environment variable for the job"),
     detach: bool = typer.Option(False, "--detach", "-d", help="Submit and return immediately"),
     results: Path = typer.Option(Path("mesh-results"), help="Where to put downloaded outputs"),
@@ -152,7 +180,7 @@ def run(
     try:
         root, files, spec, job_name = _spec_for(target, command or [], name=name, cpus=cpus, memory=memory,
                                                 timeout=timeout, requirements=requirements, setup=setup,
-                                                image=image, env=env, lang=lang)
+                                                image=image, env=env, lang=lang, no_install=no_install)
         sha = _upload(mesh, root, files, spec)
         job = mesh.submit(spec.request(sha, job_name))
     except (BundleError, MeshError) as exc:
@@ -212,7 +240,8 @@ def map_command(
                                                             "or text (one string per line)"),
     name: str = typer.Option(None), cpus: int = typer.Option(None, min=1), memory: str = typer.Option(None),
     timeout: str = typer.Option(None), requirements: str = typer.Option(None), setup: str = typer.Option(None),
-    image: str = typer.Option(None), lang: list[str] = LangOption, env: list[str] = typer.Option([], "--env", "-e"),
+    image: str = typer.Option(None), lang: list[str] = LangOption, no_install: bool = NoInstallOption,
+    env: list[str] = typer.Option([], "--env", "-e"),
     results: Path = typer.Option(Path("mesh-results")),
 ):
     """Run the same script once per input, spread across all free machines, and collect the results.
@@ -226,7 +255,7 @@ def map_command(
             raise BundleError(f"{inputs} has no inputs")
         root, files, spec, job_name = _spec_for(target, command or [], name=name, cpus=cpus, memory=memory,
                                                 timeout=timeout, requirements=requirements, setup=setup,
-                                                image=image, env=env, lang=lang)
+                                                image=image, env=env, lang=lang, no_install=no_install)
         sha = _upload(mesh, root, files, spec)
         group = str(uuid.uuid4())
         base = spec.request(sha, job_name)

@@ -6,7 +6,7 @@
 
 | Phase | State |
 |---|---|
-| 1. Tailscale network setup | **Done, scripted:** `mesh setup coordinator` binds to 127.0.0.1 and runs `tailscale serve`. Step-by-step guide: [TAILSCALE_SETUP.md](TAILSCALE_SETUP.md) |
+| 1. Tailscale network setup | **Done, scripted:** `mesh setup coordinator` binds to 127.0.0.1 and runs `tailscale serve`. Step-by-step guide: [SETUP.md](SETUP.md) |
 | 2. Transport hardening | **Done:** agents and the CLI refuse plain HTTP to public addresses; the coordinator binds to 127.0.0.1 by default and warns otherwise; audit log (`mesh audit`); pending enrollments expire after 24 h; a cap of 20 pending machines. Not done: per-IP rate limiting. Behind `tailscale serve`, every request comes from 127.0.0.1, and tokens are 256-bit random, so brute force is not practical. |
 | 3. Friends submit jobs, with approval | Not started (only the admin submits) |
 | 4. Signed jobs | Not started |

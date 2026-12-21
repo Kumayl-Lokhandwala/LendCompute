@@ -42,7 +42,7 @@ def host(value: str) -> str:
 
 
 with Path(os.environ["FAKE_CONTAINER_DIR"], "commands.log").open("a") as log:
-    log.write(" ".join(args) + "\n")
+    log.write(" ".join(args).replace("\n", "\\n") + "\n")  # one line per command
 child = subprocess.Popen([host(a) for a in argv], cwd=host(workdir or "/"),
                          env={**os.environ, **{k: host(v) for k, v in env.items()}})
 Path(os.environ["FAKE_CONTAINER_DIR"], f"{name}.pid").write_text(str(os.getpid()))

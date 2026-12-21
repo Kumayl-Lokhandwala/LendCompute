@@ -115,7 +115,7 @@ export function GetStarted() {
                 </p>
               </Step>
               <Step n={3} title="Start it">
-                <CodeBlock code={script(os, "start-coordinator")} />
+                <CodeBlock code={`${script(os, "start-coordinator")}\n# later: ${script(os, "stop-coordinator")}`} />
               </Step>
               <Step n={4} title="Invite friends, then approve them">
                 <p className="text-sm text-muted-foreground">
@@ -125,7 +125,7 @@ export function GetStarted() {
                 <CodeBlock code={"uv run mesh dashboard\n# select the machine, press a, type their pairing code"} />
               </Step>
               <Step n={5} title="Send your first job">
-                <CodeBlock code={"uv run mesh run examples/hello/hello.py\nuv run mesh run examples/ten-minute"} />
+                <CodeBlock code={"uv run mesh run examples/hello/hello.py\nuv run mesh run ./your-project -- node app.js"} />
               </Step>
             </ol>
           </TabsContent>
@@ -158,17 +158,23 @@ export function GetStarted() {
                 </p>
               </Step>
               <Step n={4} title="Take your laptop back any time">
-                <CodeBlock code={"uv run mesh-agent pause\nuv run mesh-agent resume"} />
-                <p className="text-sm text-muted-foreground">Or just use it: running jobs checkpoint and move elsewhere.</p>
+                <CodeBlock code={`uv run mesh-agent pause\nuv run mesh-agent resume\n${script(os, "stop-worker")}`} />
+                <p className="text-sm text-muted-foreground">
+                  Or just use it: running jobs checkpoint and move elsewhere. Stopping the worker hands them back the same way.
+                </p>
               </Step>
             </ol>
           </TabsContent>
         </Tabs>
 
         <p className="mt-8 text-center text-sm text-muted-foreground">
-          The full walkthrough, with troubleshooting, is in{" "}
-          <a href={githubFile("docs/TAILSCALE_SETUP.md")} target="_blank" rel="noreferrer" className="text-brand hover:underline">
-            docs/TAILSCALE_SETUP.md
+          The full walkthrough is in{" "}
+          <a href={githubFile("docs/SETUP.md")} target="_blank" rel="noreferrer" className="text-brand hover:underline">
+            docs/SETUP.md
+          </a>
+          , and fixes for common problems in{" "}
+          <a href={githubFile("docs/TROUBLESHOOTING.md")} target="_blank" rel="noreferrer" className="text-brand hover:underline">
+            docs/TROUBLESHOOTING.md
           </a>
           .
         </p>

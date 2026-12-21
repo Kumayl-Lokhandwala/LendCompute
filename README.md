@@ -1,6 +1,7 @@
 ﻿# MeshCompute
 
-Borrow your friends' idle laptops for real work: scripts, parameter sweeps, and CPU training runs.
+Borrow your friends' idle laptops for real work: scripts, parameter sweeps, simulations and CPU training
+runs, in Python, Node.js, Go, Rust, Java or C/C++ (any command that runs on Linux).
 They lend compute only while they're away from the keyboard, and get their machine back the moment
 they return. Interrupted jobs checkpoint and resume on the next free machine.
 
@@ -10,25 +11,44 @@ they return. Interrupted jobs checkpoint and resume on the next free machine.
 - **Contained:** jobs run in Docker *or* Podman (whichever the friend has) with no network,
   a read-only root, no capabilities, a non-root user, and resource and time limits.
 
-**Setup:** follow **[docs/TAILSCALE_SETUP.md](docs/TAILSCALE_SETUP.md)**. In short:
+**Setup:** follow **[docs/SETUP.md](docs/SETUP.md)**. In short:
 
 ```sh
 # you (admin)                                   # each friend
 ./scripts/setup-coordinator.sh                  ./scripts/setup-worker.sh
 ./scripts/start-coordinator.sh                  ./scripts/start-worker.sh   # prints a pairing code
 uv run mesh dashboard   # approve them here
+./scripts/stop-coordinator.sh                   ./scripts/stop-worker.sh    # when you're done
 ```
+
+On Windows use the `.ps1` scripts (`powershell -ExecutionPolicy Bypass -File scripts\stop-worker.ps1`).
+Stopping a worker hands its running jobs back: each gets 30 seconds to save a checkpoint and resumes on
+another machine (`--force` ends it at once). Ctrl+C in the worker's window does the same. Stopping the
+coordinator is safe too: workers keep retrying, and finish and report their jobs when it is back.
+
+## Documentation
+
+| | |
+|---|---|
+| [Setup](docs/SETUP.md) | Admin and friend setup with Tailscale, start/stop, updating, platform notes |
+| [Usage](docs/USAGE.md) | `mesh run`, `mesh map`, the SDK, the dashboard, writing good jobs, command reference |
+| [Use cases](docs/USE_CASES.md) | Sweeps, CPU training, simulations, batch files, builds, with patterns |
+| [Architecture](docs/ARCHITECTURE.md) · [Flows](docs/FLOWS.md) | How it works, with diagrams |
+| [Security](docs/SECURITY.md) | Trust model, protections, limits, hardening checklist |
+| [Configuration](docs/CONFIGURATION.md) | Every setting, `mesh.toml`, job environment |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Common problems and their fixes |
 
 ## Sending work
 
-Install the CLI once so `mesh` works in any folder: `uv tool install --editable ./cli`. Or use
-`uv run mesh …` inside the repo.
+Use `uv run mesh …` inside the repo, or add `alias mesh='uv run --project /path/to/MeshCompute mesh'`
+to your shell profile so `mesh` works in any folder. The full guide is [docs/USAGE.md](docs/USAGE.md).
 
 ### Run a script or a project: `mesh run`
 
 ```sh
-mesh run hello.py                                  # one file
+mesh run hello.py                                  # one file (also .js .ts .go .java .c .cpp .rs .sh)
 mesh run . -- python train.py --epochs 3           # a folder, with an explicit command
+mesh run ./engine -- cargo run --release           # any language: see "Languages" below
 mesh run examples/tiny-llm                         # a folder with a mesh.toml
 mesh run train.py --cpus 4 --memory 6GiB --timeout 8h --requirements requirements.txt
 ```
@@ -49,6 +69,8 @@ memory = "4GiB"
 timeout = "6h"
 requirements = "requirements.txt"   # pip-installed in a cached setup step
 setup = ["python", "prepare.py"]    # also in the setup step, e.g. download a dataset
+# languages = ["python", "c"]       # default: detected from the command
+# install = ["node"]                # npm / Go / Cargo dependencies; default: detected
 exclude = ["data/raw"]
 [env]
 WANDB_MODE = "offline"
@@ -159,9 +181,29 @@ and `uv run mesh-agent dockerfile python node` prints exactly what a worker woul
 
 Owners choose what their machine builds with `MESH_LANGUAGES` (default `all`; e.g. `python,node`, or
 `none`). The coordinator only sends a job to machines that offer its languages; otherwise `mesh jobs`
-shows why it waits. Jobs have no network at run time, so dependencies must be vendored in the project,
-or installed by the setup step (Python `requirements`, or a `setup` command). Owners can also allow other
-images with `MESH_ALLOWED_IMAGES`, and jobs pick one with `image = "..."` instead of `languages`.
+shows why it waits. Owners can also allow other images with `MESH_ALLOWED_IMAGES`, and jobs pick one
+with `image = "..."` instead of `languages`.
+
+### Dependencies
+
+Jobs have no network while they run, so packages are installed in the **setup step**: it runs once per
+machine with network access, and the result is cached and reused until the manifest or lockfile changes.
+`mesh run` detects what to install from the project and says so:
+
+| Project file | Installed with | The job then finds it |
+|---|---|---|
+| `requirements = "requirements.txt"` (mesh.toml or `--requirements`) | `pip install -r` into a venv | on `PATH` |
+| `package.json` with dependencies | `npm ci` (`npm install` without a lockfile) | `node_modules` and `.bin` |
+| `go.mod` with `require`s (skipped if you vendor) | `go mod download` | `GOMODCACHE`, with `GOPROXY=off` |
+| `Cargo.toml` with dependencies | `cargo vendor` | Cargo uses the vendored crates offline |
+
+Set `install = ["node"]` (or `[]`) in `mesh.toml` to choose, or pass `--no-install`. Commit your lockfile
+(`package-lock.json`, `go.sum`, `Cargo.lock`) for reproducible installs; Go needs a complete `go.sum`.
+Only the project's root `package.json` is installed (npm workspaces work through it; yarn and pnpm
+lockfiles are not used). Packages that compile native code (node-gyp, `cc` crates) need the C toolchain:
+add `c` (and `python` for node-gyp) to `languages`. Any other tool can still run in a `setup` command.
+Because the setup step has network access, **workers only run it if their owner sets
+`MESH_ALLOW_SETUP=true`**; otherwise the job waits and says why.
 
 ## Reliability
 
@@ -183,7 +225,7 @@ cli/mesh_cli/      mesh CLI, terminal dashboard (Textual), Python SDK, setup wiz
 agent/mesh_agent/languages.py   base and language images (generated Dockerfiles)
 examples/          hello, sweep (mesh map), sdk_pi.py (SDK), tiny-llm (training with checkpoints)
 scripts/           one-command setup/start for macOS, Linux, Windows
-docs/              TAILSCALE_SETUP.md (setup), REMOTE_ACCESS_PLAN.md (security plan)
+docs/              setup, usage, architecture, flows, security, configuration, troubleshooting
 ```
 
 ## Development
@@ -200,5 +242,9 @@ Only the admin token can submit jobs. Friends lend compute but can't run code on
 The join token can only request enrollment. Every machine has its own revocable secret, stored hashed.
 Workers can only fetch the files of jobs currently assigned to them. Jobs never have network access; only
 the optional, owner-approved setup step does. Containers reduce risk but are not a perfect boundary, so
-run code you trust. See [docs/REMOTE_ACCESS_PLAN.md](docs/REMOTE_ACCESS_PLAN.md) for the threat model
-and next steps: friend-submitted jobs with approval, signed jobs, and gVisor.
+run code you trust. See [docs/SECURITY.md](docs/SECURITY.md) for the security model, and
+[docs/REMOTE_ACCESS_PLAN.md](docs/REMOTE_ACCESS_PLAN.md) for the threat analysis and next steps: friend-submitted jobs with approval, signed jobs, and gVisor.
+
+## License
+
+[MIT](LICENSE). MeshCompute is an early pilot and changes quickly; it comes with no warranty.

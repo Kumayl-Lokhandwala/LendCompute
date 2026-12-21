@@ -12,6 +12,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from mesh_agent import dependencies
 from mesh_agent.languages import LanguageError, detect, normalize
 
 MAX_BUNDLE_BYTES = 512 * 1024**2
@@ -66,6 +67,8 @@ class JobSpec:
     image: str | None = None
     # Languages the job needs (python, node, go, rust, java, c). None: detect from the command and files.
     languages: list[str] | str | None = None
+    # Dependencies installed in the setup step (node, go, rust), true/false, or None to detect them.
+    install: list[str] | str | bool | None = None
     env: dict[str, str] = field(default_factory=dict)
     exclude: list[str] = field(default_factory=list)
 
@@ -85,14 +88,33 @@ class JobSpec:
                 raise BundleError(f"mesh.toml: {key} must be a list, e.g. [\"python\", \"train.py\"]")
         return cls(**known)
 
+    def resolve_install(self, root: Path, files: list[Path]) -> bool:
+        """Settle `install`: normalise what was given, or detect it from manifests. True if detected."""
+        try:
+            if self.install is not None:
+                self.install = dependencies.normalize(self.install)
+                return False
+            roots = {"package.json", "go.mod", "Cargo.toml"}
+            contents = {path.as_posix(): None for path in files}
+            for name in roots & contents.keys():
+                full = root / name
+                if full.stat().st_size <= dependencies.MAX_MANIFEST_BYTES:
+                    contents[name] = full.read_bytes()
+            self.install = dependencies.detect(contents)
+            return True
+        except dependencies.DependencyError as exc:
+            raise BundleError(str(exc)) from exc
+
     def resolve_languages(self, root: Path, files: list[Path]) -> bool:
-        """Settle `languages`: normalise what was given, or detect it. Returns True if detected."""
+        """Settle `languages` (and `install`): normalise what was given, or detect it. True if detected."""
+        self.resolve_install(root, files)
         try:
             if self.image:
                 self.languages = []
                 return False
             if self.languages is not None:
-                self.languages = normalize(self.languages)
+                # Installing npm/Go/Cargo dependencies needs that language's toolchain.
+                self.languages = normalize([*normalize(self.languages), *(self.install or [])])
                 return False
             scripts = {}
             for path in files:
@@ -100,7 +122,8 @@ class JobSpec:
                 readable = path.suffix == ".sh" or path.name in ("Makefile", "makefile")
                 full = root / path
                 scripts[relative] = full.read_bytes() if readable and full.stat().st_size < 1024**2 else None
-            self.languages = detect(self.command, setup=self.setup, requirements=self.requirements, files=scripts)
+            detected = detect(self.command, setup=self.setup, requirements=self.requirements, files=scripts)
+            self.languages = normalize([*detected, *(self.install or [])])
             return True
         except LanguageError as exc:
             raise BundleError(str(exc)) from exc
@@ -115,7 +138,7 @@ class JobSpec:
             "required_memory_bytes": parse_memory(self.memory), "timeout_seconds": parse_duration(self.timeout),
             "bundle_sha256": bundle_sha256, "command": list(self.command), "requirements": self.requirements,
             "setup": list(self.setup) if self.setup else None, "image": self.image,
-            "languages": list(self.languages or []), "env": dict(self.env),
+            "languages": list(self.languages or []), "install": list(self.install or []), "env": dict(self.env),
         }
 
 

@@ -79,8 +79,13 @@ class PromptScreen(ModalScreen[str | None]):
 
 class MeshDashboard(App):
     TITLE = "MeshCompute"
+    # Everything must fit the terminal exactly: one row too many gives the whole screen a scrollbar,
+    # and it jumps by a line whenever a tab switch or refresh re-lays it out.
     CSS = """
     #summary { height: 1; padding: 0 1; background: $boost; }
+    TabbedContent { height: 1fr; }
+    TabbedContent > ContentSwitcher { height: 1fr; }
+    TabPane { height: 1fr; padding: 0; }
     #jobs-pane { height: 1fr; }
     #jobs { width: 3fr; }
     #log { width: 2fr; border-left: solid $accent; }
@@ -236,8 +241,16 @@ class MeshDashboard(App):
             self.fetch()
 
     # ------------------------------------------------------------ actions
+    TAB_TABLES: ClassVar = {"machines": "#nodes", "jobs-tab": "#jobs", "audit": "#audit-table"}
+
     def action_tab(self, tab: str) -> None:
         self.query_one(TabbedContent).active = "jobs-tab" if tab == "jobs" else tab
+
+    @on(TabbedContent.TabActivated)
+    def tab_activated(self, event: TabbedContent.TabActivated) -> None:
+        # Put the keyboard in the visible table (not the tab strip), so arrows and actions work at once.
+        if selector := self.TAB_TABLES.get(event.pane.id or ""):
+            self.query_one(selector, DataTable).focus()
 
     def _selected_node(self) -> dict | None:
         key = self._selected_key(self.query_one("#nodes", DataTable))

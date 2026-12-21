@@ -2,4 +2,4 @@
 name = "meshcompute-coordinator"
 version = "0.4.0"
 requires-python = ">=3.12"
-dependencies = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "pydantic>=2.8"]
+dependencies = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "pydantic>=2.8", "psutil>=5.9"]

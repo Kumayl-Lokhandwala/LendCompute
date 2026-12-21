@@ -15,9 +15,11 @@ const columns = [
   {
     title: "Docs",
     links: [
-      { label: "Tailscale setup", href: githubFile("docs/TAILSCALE_SETUP.md") },
-      { label: "README", href: githubFile("README.md") },
-      { label: "Threat model", href: githubFile("docs/REMOTE_ACCESS_PLAN.md") },
+      { label: "Documentation", href: githubFile("docs/README.md") },
+      { label: "Setup guide", href: githubFile("docs/SETUP.md") },
+      { label: "Troubleshooting", href: githubFile("docs/TROUBLESHOOTING.md") },
+      { label: "Security", href: githubFile("docs/SECURITY.md") },
+      { label: "MIT license", href: githubFile("LICENSE") },
       { label: "Examples", href: `${site.github}/tree/main/examples` },
     ],
   },
@@ -71,7 +73,7 @@ export function Footer() {
       </div>
       <div className="border-t">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-6 py-6 text-xs text-muted-foreground/70 sm:flex-row">
-          <span>© {new Date().getFullYear()} MeshCompute</span>
+          <span>© {new Date().getFullYear()} MeshCompute · Open source under the MIT license</span>
           <span>Built for friends who share.</span>
         </div>
       </div>

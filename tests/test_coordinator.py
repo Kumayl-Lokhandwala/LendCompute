@@ -534,3 +534,17 @@ def test_job_languages_are_validated_and_normalised(api):
     assert ordered["languages"] == ["python", "c"]
     with_requirements = submit(client, headers, name="req", languages=["node"], requirements="requirements.txt")
     assert with_requirements["languages"] == ["python", "node"], "pip needs Python"
+
+
+def test_dependency_installs_need_setup_permission_and_their_language(api):
+    client, headers = api
+    no_setup = enroll_node(client, headers, hostname="no-setup")
+    job = submit(client, headers, name="npm-app", command=["python", "x.py"], languages=["python"], install=["node"])
+    assert job["install"] == ["node"] and job["languages"] == ["python", "node"]
+    assert "MESH_ALLOW_SETUP" in job["waiting_reason"]
+    assert no_setup.claim().json() is None
+    allows = enroll_node(client, headers, hostname="allows-setup", allow_setup=True)
+    assert get_job(client, headers, job["job_id"])["node_id"] == allows.id
+    bad = client.post("/api/v1/jobs", headers=headers, json={"name": "x", "bundle_sha256": BUNDLE_SHA,
+                                                            "command": ["true"], "install": ["maven"]})
+    assert bad.status_code == 422

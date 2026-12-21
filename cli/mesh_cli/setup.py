@@ -269,7 +269,7 @@ def worker(
         updates["MESH_REQUIRE_AC_POWER"] = "true" if confirm("Only share while plugged in?", True) else "false"
     updates["MESH_MAX_JOB_HOURS"] = str(ask("Longest job you will accept, in hours", 12))
     updates["MESH_ALLOW_SETUP"] = "true" if confirm(
-        "Allow jobs to install Python packages / download data in a setup step? "
+        "Allow jobs to install packages (pip, npm, Go modules, Cargo crates) / download data in a setup step? "
         "(that step has internet access; the job itself never does)", False) else "false"
     write_env_file(ENV_FILE, updates, header="MeshCompute settings for this machine. Keep private.")
     console.print(f"[green]✓[/green] settings saved to {ENV_FILE}")
