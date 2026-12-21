@@ -11,17 +11,17 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from mesh_agent import executor, main, policy, runtime
-from mesh_agent.executor import JobPreempted, JobRun
-from mesh_agent.policy import Policy, availability
-from mesh_agent.runtime import Runtime, detect_runtime
+from lc_agent import executor, main, policy, runtime
+from lc_agent.executor import JobPreempted, JobRun
+from lc_agent.policy import Policy, availability
+from lc_agent.runtime import Runtime, detect_runtime
 
 FAKE_CONTAINER = str(Path(__file__).with_name("fake_container.py"))
 
 
 @pytest.fixture(autouse=True)
 def agent_home(monkeypatch, tmp_path):
-    monkeypatch.setenv("MESH_AGENT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("LEND_AGENT_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(policy.psutil, "sensors_battery", lambda: None)
     return tmp_path / "home"
 
@@ -83,9 +83,9 @@ def test_share_window_wraps_midnight():
 
 
 def test_policy_from_env(monkeypatch):
-    for key, value in {"MESH_IDLE_SECONDS": "120", "MESH_SHARE_HOURS": "22-8", "MESH_SHARE_CPU_CORES": "2",
-                       "MESH_SHARE_MEMORY_GB": "1.5", "MESH_REQUIRE_AC_POWER": "false", "MESH_ALLOW_SETUP": "yes",
-                       "MESH_ALLOWED_IMAGES": "node:22-slim, rust:1", "MESH_MAX_JOB_HOURS": "2"}.items():
+    for key, value in {"LEND_IDLE_SECONDS": "120", "LEND_SHARE_HOURS": "22-8", "LEND_SHARE_CPU_CORES": "2",
+                       "LEND_SHARE_MEMORY_GB": "1.5", "LEND_REQUIRE_AC_POWER": "false", "LEND_ALLOW_SETUP": "yes",
+                       "LEND_ALLOWED_IMAGES": "node:22-slim, rust:1", "LEND_MAX_JOB_HOURS": "2"}.items():
         monkeypatch.setenv(key, value)
     p = Policy.from_env()
     assert (p.idle_seconds, p.share_hours, p.share_cpu_cores) == (120, (22, 8), 2)
@@ -95,7 +95,7 @@ def test_policy_from_env(monkeypatch):
 
 
 def test_setup_steps_are_off_by_default(monkeypatch):
-    monkeypatch.delenv("MESH_ALLOW_SETUP", raising=False)
+    monkeypatch.delenv("LEND_ALLOW_SETUP", raising=False)
     assert Policy.from_env().allow_setup is False
 
 
@@ -107,7 +107,7 @@ def test_setup_steps_are_off_by_default(monkeypatch):
     ("http://8.8.8.8:8000", False), ("http://example.com", False), ("ftp://x", False),
 ])
 def test_insecure_coordinator_urls_are_refused(monkeypatch, url, ok):
-    monkeypatch.delenv("MESH_ALLOW_INSECURE", raising=False)
+    monkeypatch.delenv("LEND_ALLOW_INSECURE", raising=False)
     assert (main.insecure_url_reason(url) is None) == ok
 
 
@@ -156,11 +156,13 @@ def test_orphan_cleanup_uses_label(monkeypatch):
 
     def fake_run(self, *args, timeout=60):
         calls.append(args)
-        return SimpleNamespace(returncode=0, stdout="abc\ndef\n" if args[0] == "ps" else "")
+        listed = {f"label={runtime.JOB_LABEL}": "abc\ndef\n", f"label={runtime.LEGACY_JOB_LABEL}": "old\n"}
+        return SimpleNamespace(returncode=0, stdout=listed.get(args[-1], "") if args[0] == "ps" else "")
 
     monkeypatch.setattr(Runtime, "run", fake_run)
-    assert Runtime("docker", "docker").kill_orphans() == 2
-    assert f"label={runtime.JOB_LABEL}" in calls[0] and calls[1] == ("kill", "abc", "def")
+    # Containers from this version and from before the rename (MeshCompute) are both cleaned up.
+    assert Runtime("docker", "docker").kill_orphans() == 3
+    assert calls[-1] == ("kill", "abc", "def", "old")
 
 
 # ---------------------------------------------------------------- executor (with a fake container engine)
@@ -252,9 +254,9 @@ def run_job(job, api, pol=None, cancel=None):
 
 MAIN_WRITES_RESULT = """
 import json, os
-data = json.load(open(os.environ["MESH_INPUT"]))
+data = json.load(open(os.environ["LEND_INPUT"]))
 print("got", data, "threads", os.environ["OMP_NUM_THREADS"], "greeting", os.environ.get("GREETING"))
-json.dump({"square": data["x"] ** 2}, open(os.path.join(os.environ["MESH_OUTPUT_DIR"], "result.json"), "w"))
+json.dump({"square": data["x"] ** 2}, open(os.path.join(os.environ["LEND_OUTPUT_DIR"], "result.json"), "w"))
 """
 
 
@@ -265,7 +267,7 @@ def test_job_runs_offline_with_input_env_and_outputs(fake_engine, agent_home):
     assert result["exit_code"] == 0 and result["error"] is None
     assert "got {'x': 7} threads 2 greeting hi" in result["result"]
     assert json.loads(read_tar(api.outputs[0])["result.json"]) == {"square": 49}
-    assert "got {'x': 7}" in api.log_text and "[mesh] running" in api.log_text
+    assert "got {'x': 7}" in api.log_text and "[lc] running" in api.log_text
     command = (fake_engine / "commands.log").read_text()
     for flag in ("--network=none", "--read-only", "--cap-drop=ALL", "--user=10001:10001", "--pull=never",
                  "--security-opt=no-new-privileges", f"--label={runtime.JOB_LABEL}="):
@@ -301,7 +303,7 @@ def test_timeout_stops_the_job(fake_engine):
 
 TRAINER = """
 import os, signal, sys, time
-ckpt = os.path.join(os.environ["MESH_CHECKPOINT_DIR"], "step.txt")
+ckpt = os.path.join(os.environ["LEND_CHECKPOINT_DIR"], "step.txt")
 step = int(open(ckpt).read()) if os.path.exists(ckpt) else 0
 print("resuming from step", step, flush=True)
 def save_and_exit(*_):
@@ -310,7 +312,7 @@ signal.signal(signal.SIGTERM, save_and_exit)
 while step < int(os.environ.get("STEPS", "1000000")):
     step += 1
     time.sleep(0.01)
-open(os.path.join(os.environ["MESH_OUTPUT_DIR"], "final.txt"), "w").write(str(step))
+open(os.path.join(os.environ["LEND_OUTPUT_DIR"], "final.txt"), "w").write(str(step))
 """
 
 
@@ -335,8 +337,8 @@ def test_preempted_job_saves_checkpoint_and_resumes_elsewhere(fake_engine):
 
 
 SETUP_WRITES_CACHE = [sys.executable, "-c",
-                      "import os; open(os.path.join(os.environ['MESH_CACHE_DIR'], 'data.txt'), 'w').write('dataset')"]
-MAIN_READS_CACHE = "import os; print('cache says', open(os.path.join(os.environ['MESH_CACHE_DIR'], 'data.txt')).read())"
+                      "import os; open(os.path.join(os.environ['LEND_CACHE_DIR'], 'data.txt'), 'w').write('dataset')"]
+MAIN_READS_CACHE = "import os; print('cache says', open(os.path.join(os.environ['LEND_CACHE_DIR'], 'data.txt')).read())"
 
 
 def test_setup_step_requires_owner_permission(fake_engine):
@@ -444,19 +446,19 @@ def test_worker_reports_preemption_and_unexpected_errors(monkeypatch):
 # ---------------------------------------------------------------- stopping
 
 @pytest.mark.parametrize(("command", "expected"), [
-    (["/repo/.venv/bin/python3", "/repo/.venv/bin/mesh-agent", "run"], True),
-    ([r"C:\repo\.venv\Scripts\mesh-agent.exe", "run"], True),
-    (["uv", "run", "--env-file", ".env", "mesh-agent", "run"], False),
-    (["/bin/zsh", "-c", "mesh-agent run"], False),
-    (["/repo/.venv/bin/python3", "/repo/.venv/bin/mesh-agent", "stop"], False),
+    (["/repo/.venv/bin/python3", "/repo/.venv/bin/lc-agent", "run"], True),
+    ([r"C:\repo\.venv\Scripts\lc-agent.exe", "run"], True),
+    (["uv", "run", "--env-file", ".env", "lc-agent", "run"], False),
+    (["/bin/zsh", "-c", "lc-agent run"], False),
+    (["/repo/.venv/bin/python3", "/repo/.venv/bin/lc-agent", "stop"], False),
 ])
 def test_stop_finds_only_the_agent_process(command, expected):
-    from mesh_agent.main import is_agent
+    from lc_agent.main import is_agent
     assert is_agent(command) is expected
 
 
 def test_stop_when_not_running_cleans_up(agent_home, capsys):
-    from mesh_agent.main import stop, stop_request_path
+    from lc_agent.main import stop, stop_request_path
     agent_home.mkdir(parents=True, exist_ok=True)
     stop_request_path().touch()
     stop([])

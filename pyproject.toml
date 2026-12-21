@@ -1,9 +1,9 @@
 [project]
-name = "meshcompute"
+name = "lendcompute"
 version = "0.4.0"
 description = "Lend idle CPU to friends over a private tailnet"
 requires-python = ">=3.12"
-dependencies = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "pydantic>=2.8", "meshcompute-agent", "meshcompute-cli"]
+dependencies = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "pydantic>=2.8", "lendcompute-agent", "lendcompute-cli"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "ruff>=0.6"]
@@ -25,5 +25,5 @@ extend-immutable-calls = ["typer.Argument", "typer.Option"]
 members = ["coordinator", "agent", "cli"]
 
 [tool.uv.sources]
-meshcompute-agent = { workspace = true }
-meshcompute-cli = { workspace = true }
+lendcompute-agent = { workspace = true }
+lendcompute-cli = { workspace = true }

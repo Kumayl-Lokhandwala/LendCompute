@@ -1,4 +1,4 @@
-﻿"""MeshCompute coordinator: node registry, approval, scheduling, artifacts and logs.
+﻿"""LendCompute coordinator: node registry, approval, scheduling, artifacts and logs.
 
 Run it bound to 127.0.0.1 and publish it to friends with `tailscale serve` (see docs/SETUP.md).
 """
@@ -25,12 +25,19 @@ from pydantic import BaseModel, Field, StringConstraints, field_validator, model
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # Admin token: CLI, dashboard, job submission, node approval. Keep it to yourself.
-TOKEN = os.getenv("MESH_API_TOKEN", "")
+TOKEN = os.getenv("LEND_API_TOKEN", "")
 # Join token: given to friends so their agents can *request* to join. It grants nothing else;
 # a node can receive work only after an admin approves it.
-JOIN_TOKEN = os.getenv("MESH_JOIN_TOKEN", "")
-DB_PATH = Path(os.getenv("MESH_DB_PATH", str(REPO_ROOT / "meshcompute.db")))
-DATA_DIR = Path(os.getenv("MESH_DATA_DIR", str(REPO_ROOT / "mesh-data")))
+JOIN_TOKEN = os.getenv("LEND_JOIN_TOKEN", "")
+
+
+def _default(new: str, old: str) -> Path:
+    """The new default location, unless only the one from before the rename (MeshCompute) exists."""
+    return REPO_ROOT / old if not (REPO_ROOT / new).exists() and (REPO_ROOT / old).exists() else REPO_ROOT / new
+
+
+DB_PATH = Path(os.getenv("LEND_DB_PATH") or _default("lendcompute.db", "meshcompute.db"))
+DATA_DIR = Path(os.getenv("LEND_DATA_DIR") or _default("lc-data", "mesh-data"))
 
 
 def _mb(name: str, default: int) -> int:
@@ -40,10 +47,10 @@ def _mb(name: str, default: int) -> int:
         return default * 1024**2
 
 
-MAX_BUNDLE_BYTES = _mb("MESH_MAX_BUNDLE_MB", 512)
-MAX_OUTPUT_BYTES = _mb("MESH_MAX_OUTPUT_MB", 2048)
-MAX_CHECKPOINT_BYTES = _mb("MESH_MAX_CHECKPOINT_MB", 4096)
-MAX_LOG_BYTES = _mb("MESH_MAX_LOG_MB", 50)
+MAX_BUNDLE_BYTES = _mb("LEND_MAX_BUNDLE_MB", 512)
+MAX_OUTPUT_BYTES = _mb("LEND_MAX_OUTPUT_MB", 2048)
+MAX_CHECKPOINT_BYTES = _mb("LEND_MAX_CHECKPOINT_MB", 4096)
+MAX_LOG_BYTES = _mb("LEND_MAX_LOG_MB", 50)
 MAX_LOG_CHUNK_BYTES = 1024**2
 MAX_INPUT_BYTES = 1024**2
 OFFLINE_AFTER_SECONDS = 15
@@ -56,9 +63,9 @@ MAX_PENDING_NODES = 20
 ACTIVE_STATUSES = ("scheduled", "running")
 FINISHED_STATUSES = ("completed", "failed", "cancelled")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
-# Languages a job can ask for; workers build an image per set (agent/mesh_agent/languages.py).
+# Languages a job can ask for; workers build an image per set (agent/lc_agent/languages.py).
 LANGUAGES = ("python", "node", "go", "rust", "java", "c")
-# Package managers the setup step can run (agent/mesh_agent/dependencies.py); each needs its language.
+# Package managers the setup step can run (agent/lc_agent/dependencies.py); each needs its language.
 INSTALLERS = ("node", "go", "rust")
 IMAGE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/:@+-]{0,254}$")
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
@@ -196,7 +203,7 @@ class JobRequest(BaseModel):
     @classmethod
     def _env(cls, value: dict[str, str]) -> dict[str, str]:
         for key in value:
-            if not ENV_NAME.match(key) or key.upper() in RESERVED_ENV or key.upper().startswith("MESH_"):
+            if not ENV_NAME.match(key) or key.upper() in RESERVED_ENV or key.upper().startswith(("LEND_", "MESH_")):
                 raise ValueError(f"environment variable {key!r} is not allowed")
         return value
 
@@ -355,7 +362,7 @@ def _record_auth_failure(kind: str) -> None:
 def auth(value: str | None) -> None:
     """Admin authentication."""
     if not TOKEN:
-        raise HTTPException(503, "MESH_API_TOKEN is not configured")
+        raise HTTPException(503, "LEND_API_TOKEN is not configured")
     if not hmac.compare_digest(value or "", f"Bearer {TOKEN}"):
         _record_auth_failure("admin token")
         raise HTTPException(401, "Invalid API token")
@@ -363,7 +370,7 @@ def auth(value: str | None) -> None:
 
 def join_auth(value: str | None) -> None:
     if not JOIN_TOKEN:
-        raise HTTPException(503, "Enrollment is closed (MESH_JOIN_TOKEN is not set)")
+        raise HTTPException(503, "Enrollment is closed (LEND_JOIN_TOKEN is not set)")
     if not hmac.compare_digest(value or "", f"Bearer {JOIN_TOKEN}"):
         _record_auth_failure("join token")
         raise HTTPException(401, "Invalid join token")
@@ -374,7 +381,7 @@ def hash_secret(secret: str) -> str:
 
 
 def pairing_code_for(secret: str) -> str:
-    digest = hashlib.sha256(b"meshcompute-pairing:" + secret.encode()).hexdigest()[:8].upper()
+    digest = hashlib.sha256(b"lendcompute-pairing:" + secret.encode()).hexdigest()[:8].upper()
     return f"{digest[:4]}-{digest[4:]}"
 
 
@@ -466,13 +473,13 @@ def why_node_cannot_run(node: sqlite3.Row, job: sqlite3.Row, used_cores: int, us
         return f"shares {_gib(memory)} RAM, job needs {_gib(job['required_memory_bytes'])}"
     if job["timeout_seconds"] > node["max_job_seconds"]:
         return (f"accepts jobs up to {_hours(node['max_job_seconds'])}, job asks for "
-                f"{_hours(job['timeout_seconds'])} (lower --timeout or raise MESH_MAX_JOB_HOURS there)")
+                f"{_hours(job['timeout_seconds'])} (lower --timeout or raise LEND_MAX_JOB_HOURS there)")
     if needs_setup(job) and not node["allow_setup"]:
-        return "doesn't allow setup steps (MESH_ALLOW_SETUP=false)"
+        return "doesn't allow setup steps (LEND_ALLOW_SETUP=false)"
     if job["image"] and job["image"] not in json.loads(node["allowed_images_json"] or "[]"):
         return f"doesn't allow image {job['image']}"
     if missing := missing_languages(node, job):
-        return f"doesn't offer {', '.join(missing)} (set MESH_LANGUAGES there, or update its MeshCompute)"
+        return f"doesn't offer {', '.join(missing)} (set LEND_LANGUAGES there, or update its LendCompute)"
     if not node["accepting_jobs"]:
         return f"not sharing right now: {node['availability_reason'] or 'paused'}"
     if job["required_memory_bytes"] > node["available_ram_bytes"]:
@@ -702,12 +709,12 @@ def reconcile_running(db: sqlite3.Connection, node_id: str, current: list[str]) 
 
 # ---------------------------------------------------------------- HTTP API: nodes
 
-app = FastAPI(title="MeshCompute Coordinator", version="0.4.0")
+app = FastAPI(title="LendCompute Coordinator", version="0.4.0")
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok", "service": "meshcompute-coordinator"}
+    return {"status": "ok", "service": "lendcompute-coordinator"}
 
 
 @app.post("/api/v1/nodes/enroll", response_model=Enrollment)

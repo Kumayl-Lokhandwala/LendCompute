@@ -1,7 +1,7 @@
 """Train a tiny character-level GPT on CPU, resumably.
 
-When the machine's owner comes back, MeshCompute sends SIGTERM: we save a checkpoint and exit.
-The job then resumes on the next free machine from $MESH_CHECKPOINT_DIR. Run locally with:
+When the machine's owner comes back, LendCompute sends SIGTERM: we save a checkpoint and exit.
+The job then resumes on the next free machine from $LEND_CHECKPOINT_DIR. Run locally with:
     python train.py --steps 200
 """
 import argparse
@@ -29,10 +29,10 @@ parser.add_argument("--ckpt-every", type=int, default=250)
 args = parser.parse_args()
 
 torch.manual_seed(1337)
-torch.set_num_threads(int(os.environ.get("MESH_CPUS", os.cpu_count() or 1)))
-cache = Path(os.environ.get("MESH_CACHE_DIR", "."))
-out_dir = Path(os.environ.get("MESH_OUTPUT_DIR", "out"))
-ckpt_dir = Path(os.environ.get("MESH_CHECKPOINT_DIR", "checkpoint"))
+torch.set_num_threads(int(os.environ.get("LEND_CPUS", os.cpu_count() or 1)))
+cache = Path(os.environ.get("LEND_CACHE_DIR", "."))
+out_dir = Path(os.environ.get("LEND_OUTPUT_DIR", "out"))
+ckpt_dir = Path(os.environ.get("LEND_CHECKPOINT_DIR", "checkpoint"))
 out_dir.mkdir(parents=True, exist_ok=True)
 ckpt_dir.mkdir(parents=True, exist_ok=True)
 

@@ -1,6 +1,6 @@
 """Container runtime abstraction: Docker or Podman, whichever the machine owner has.
 
-Both CLIs accept the same flags for everything MeshCompute uses, so the only differences handled
+Both CLIs accept the same flags for everything LendCompute uses, so the only differences handled
 here are discovery and the engine's name.
 """
 from __future__ import annotations
@@ -11,7 +11,8 @@ import subprocess
 from dataclasses import dataclass
 
 SUPPORTED = ("podman", "docker")
-JOB_LABEL = "io.meshcompute.job"
+JOB_LABEL = "io.lendcompute.job"
+LEGACY_JOB_LABEL = "io.meshcompute.job"  # containers started before the rename
 
 
 @dataclass(frozen=True)
@@ -54,8 +55,10 @@ class Runtime:
     def kill_orphans(self) -> int:
         """Kill job containers left behind if a previous agent process died without cleaning up."""
         try:
-            listed = self.run("ps", "-q", "--filter", f"label={JOB_LABEL}", timeout=30)
-            ids = listed.stdout.split() if listed.returncode == 0 else []
+            ids: list[str] = []
+            for label in (JOB_LABEL, LEGACY_JOB_LABEL):
+                listed = self.run("ps", "-q", "--filter", f"label={label}", timeout=30)
+                ids += listed.stdout.split() if listed.returncode == 0 else []
             if ids:
                 self.run("kill", *ids, timeout=60)
             return len(ids)
@@ -83,9 +86,9 @@ def _probe(name: str) -> Runtime | None:
 def detect_runtime(preference: str | None = None) -> tuple[Runtime | None, str]:
     """Find a working container engine. Returns (runtime, explanation).
 
-    MESH_CONTAINER_RUNTIME may be "auto" (default), "docker" or "podman".
+    LEND_CONTAINER_RUNTIME may be "auto" (default), "docker" or "podman".
     """
-    preference = (preference or os.getenv("MESH_CONTAINER_RUNTIME", "auto")).strip().lower()
+    preference = (preference or os.getenv("LEND_CONTAINER_RUNTIME", "auto")).strip().lower()
     candidates = SUPPORTED if preference in ("", "auto") else (preference,)
     if any(name not in SUPPORTED for name in candidates):
         return None, f"unsupported container runtime {preference!r}; use docker, podman or auto"

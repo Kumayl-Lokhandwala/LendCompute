@@ -59,7 +59,7 @@ def enroll_node(client, headers, cores=4, memory=8_000_000_000, cpu=5.0, hostnam
         "node_id": str(uuid.uuid4()), "hostname": hostname, "operating_system": "test",
         "cpu_logical_cores": cores, "total_ram_bytes": memory, "available_ram_bytes": memory,
         "cpu_utilization_percent": cpu, "architecture": "test", "container_runtime": "podman",
-        "max_job_seconds": 86400, "allowed_images": ["meshcompute/runner:0.3"], "languages": ALL_LANGUAGES,
+        "max_job_seconds": 86400, "allowed_images": ["lendcompute/runner:0.3"], "languages": ALL_LANGUAGES,
         **extra,
     }
     response = client.post("/api/v1/nodes/enroll", json=data, headers=JOIN)
@@ -136,7 +136,7 @@ def test_job_requires_uploaded_bundle(api):
 
 @pytest.mark.parametrize("bad", [
     {"requirements": "../etc/passwd"}, {"requirements": "/abs/requirements.txt"},
-    {"env": {"PATH": "/evil"}}, {"env": {"MESH_OUTPUT_DIR": "/"}}, {"env": {"LD_PRELOAD": "x.so"}},
+    {"env": {"PATH": "/evil"}}, {"env": {"LEND_OUTPUT_DIR": "/"}}, {"env": {"LD_PRELOAD": "x.so"}},
     {"image": "bad image name"}, {"command": []}, {"timeout_seconds": 8 * 86400},
 ])
 def test_job_request_validation(api, bad):
@@ -174,7 +174,7 @@ def test_capabilities_gate_scheduling(api):
     assert setup_job["status"] == "queued", "short-jobs does not allow setup steps"
     image_job = submit(client, headers, name="node-image", image="node:22-slim", timeout_seconds=60)
     assert image_job["status"] == "queued"
-    short.heartbeat(allow_setup=True, allowed_images=["meshcompute/runner:0.3", "node:22-slim"], languages=ALL_LANGUAGES)
+    short.heartbeat(allow_setup=True, allowed_images=["lendcompute/runner:0.3", "node:22-slim"], languages=ALL_LANGUAGES)
     assert get_job(client, headers, setup_job["job_id"])["node_id"] == short.id
     assert no_runtime.claim().json() is None
 
@@ -485,7 +485,7 @@ def test_queued_jobs_explain_why_they_are_waiting(api):
     reason = get_job(client, headers, long_job["job_id"])["waiting_reason"]
     assert "edith: accepts jobs up to 3h, job asks for 6h" in reason
     setup_job = submit(client, headers, requirements="requirements.txt")
-    assert "MESH_ALLOW_SETUP" in get_job(client, headers, setup_job["job_id"])["waiting_reason"]
+    assert "LEND_ALLOW_SETUP" in get_job(client, headers, setup_job["job_id"])["waiting_reason"]
     listed = {j["job_id"]: j for j in client.get("/api/v1/jobs", headers=headers).json()}
     assert listed[long_job["job_id"]]["waiting_reason"] == reason
 
@@ -520,7 +520,7 @@ def test_old_workers_without_languages_get_only_language_free_jobs(api):
     plain = submit(client, headers, name="shell", command=["sh", "-c", "echo hi"])
     assert get_job(client, headers, plain["job_id"])["node_id"] == old.id
     needs_python = submit(client, headers, name="py", languages=["python"])
-    assert "update its MeshCompute" in get_job(client, headers, needs_python["job_id"])["waiting_reason"]
+    assert "update its LendCompute" in get_job(client, headers, needs_python["job_id"])["waiting_reason"]
 
 
 def test_job_languages_are_validated_and_normalised(api):
@@ -541,7 +541,7 @@ def test_dependency_installs_need_setup_permission_and_their_language(api):
     no_setup = enroll_node(client, headers, hostname="no-setup")
     job = submit(client, headers, name="npm-app", command=["python", "x.py"], languages=["python"], install=["node"])
     assert job["install"] == ["node"] and job["languages"] == ["python", "node"]
-    assert "MESH_ALLOW_SETUP" in job["waiting_reason"]
+    assert "LEND_ALLOW_SETUP" in job["waiting_reason"]
     assert no_setup.claim().json() is None
     allows = enroll_node(client, headers, hostname="allows-setup", allow_setup=True)
     assert get_job(client, headers, job["job_id"])["node_id"] == allows.id

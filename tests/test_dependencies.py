@@ -2,9 +2,9 @@
 from pathlib import Path
 
 import pytest
-from mesh_agent.dependencies import DependencyError, detect, manifest_files, normalize
-from mesh_agent.executor import SETUP_WRAPPER, env_cache_key
-from mesh_cli.bundle import BundleError, JobSpec
+from lc_agent.dependencies import DependencyError, detect, manifest_files, normalize
+from lc_agent.executor import SETUP_WRAPPER, env_cache_key
+from lc_cli.bundle import BundleError, JobSpec
 
 
 def test_detects_projects_that_have_dependencies():

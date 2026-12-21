@@ -1,13 +1,13 @@
-# mesh run examples/tiny-llm
+# lc run examples/tiny-llm
 # Sized to fit a typical lent laptop: up to 6 shared cores, a few GiB of RAM, a 3-hour job limit.
-# For a longer run: mesh run examples/tiny-llm --timeout 8h -- python train.py --steps 20000
+# For a longer run: lc run examples/tiny-llm --timeout 8h -- python train.py --steps 20000
 name = "tiny-llm"
 command = ["python", "train.py", "--steps", "2000", "--eval-every", "100", "--ckpt-every", "250"]
 cpus = 6
 # The model has under 1M parameters; PyTorch itself is most of this.
 memory = "2GiB"
 timeout = "2h"
-# Installed once per machine in a cached setup step (needs MESH_ALLOW_SETUP=true on the worker).
+# Installed once per machine in a cached setup step (needs LEND_ALLOW_SETUP=true on the worker).
 requirements = "requirements.txt"
 # Also part of the cached setup step, with network access: downloads the training text.
 setup = ["python", "prepare.py"]

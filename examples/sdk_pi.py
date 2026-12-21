@@ -4,7 +4,7 @@
 """
 import random
 
-from mesh_cli import Mesh
+from lc_cli import LendCompute
 
 
 def sample(seed: int) -> int:
@@ -15,6 +15,6 @@ def sample(seed: int) -> int:
 
 if __name__ == "__main__":  # required: workers import this file to find `sample`
     seeds = list(range(8))
-    hits = Mesh().map(sample, seeds, cpus=1, memory="256MiB",
+    hits = LendCompute().map(sample, seeds, cpus=1, memory="256MiB",
                       progress=lambda done, total: print(f"\r{done}/{total} done", end="", flush=True))
     print(f"\npi ≈ {4 * sum(hits) / (len(seeds) * 2_000_000):.5f}")

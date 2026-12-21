@@ -47,7 +47,7 @@ const steps = [
   {
     icon: Send,
     title: "Send work",
-    body: "mesh run or mesh map with any command, in any of seven languages. Logs stream live; outputs come back to your folder.",
+    body: "lc run or lc map with any command, in any of seven languages. Logs stream live; outputs come back to your folder.",
   },
 ];
 
@@ -79,7 +79,7 @@ export function HowItWorks() {
             <span className="absolute top-2.5 left-4 text-[10px] tracking-[0.16em] text-muted-foreground/70 uppercase">
               Your machine
             </span>
-            <Node ref={you} label="mesh CLI" sub="and dashboard">
+            <Node ref={you} label="lc CLI" sub="and dashboard">
               <TerminalSquare className="size-6 text-brand" strokeWidth={1.6} />
             </Node>
             <Node ref={coordinator} label="Coordinator" sub="queue · approvals" className="size-16 sm:size-20">

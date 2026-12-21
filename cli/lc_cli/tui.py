@@ -1,4 +1,4 @@
-"""`mesh dashboard`: a live terminal dashboard for the cluster."""
+"""`lc dashboard`: a live terminal dashboard for the cluster."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -23,7 +23,7 @@ from textual.widgets import (
     TabPane,
 )
 
-from .client import FINISHED, MeshClient, MeshError
+from .client import FINISHED, LendClient, LendError
 
 STATUS_STYLE = {
     "online": "green", "offline": "red", "pending": "yellow", "approved": "green", "revoked": "dim",
@@ -77,8 +77,8 @@ class PromptScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
 
-class MeshDashboard(App):
-    TITLE = "MeshCompute"
+class LendDashboard(App):
+    TITLE = "LendCompute"
     # Everything must fit the terminal exactly: one row too many gives the whole screen a scrollbar,
     # and it jumps by a line whenever a tab switch or refresh re-lays it out.
     CSS = """
@@ -103,7 +103,7 @@ class MeshDashboard(App):
         Binding("d", "download", "Download outputs"),
     ]
 
-    def __init__(self, client: MeshClient, refresh_seconds: float = 3.0):
+    def __init__(self, client: LendClient, refresh_seconds: float = 3.0):
         super().__init__()
         self.client, self.refresh_seconds = client, refresh_seconds
         self.nodes: dict[str, dict] = {}
@@ -146,7 +146,7 @@ class MeshDashboard(App):
             # Remember which job and offset this log request was for: the selection can change while it runs.
             log_job, log_offset = self.log_job, self.log_offset
             log = (log_job, log_offset, self.client.logs(log_job, log_offset)) if log_job else None
-        except MeshError as exc:
+        except LendError as exc:
             self.call_from_thread(self.query_one("#summary", Static).update, Text(f"⚠ {exc}", style="red"))
             return
         self.call_from_thread(self.show, nodes, jobs, audit, log)
@@ -300,14 +300,14 @@ class MeshDashboard(App):
         if job is None or not job.get("output_sha256"):
             self.notify("Select a job that produced outputs on the Jobs tab", severity="warning")
             return
-        dest = Path("mesh-results") / f"{job['name']}-{job['job_id'][:8]}"
+        dest = Path("lc-results") / f"{job['name']}-{job['job_id'][:8]}"
         self.perform(lambda: self.client.download_output(job["job_id"], dest), f"Outputs saved to {dest}")
 
     @work(thread=True)
     def perform(self, call, success: str) -> None:
         try:
             call()
-        except MeshError as exc:
+        except LendError as exc:
             self.call_from_thread(self.notify, str(exc), severity="error")
             return
         self.call_from_thread(self.notify, success)

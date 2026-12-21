@@ -1,10 +1,10 @@
-﻿"""MeshCompute agent: lends this machine's idle CPU to the coordinator, on the owner's terms.
+﻿"""LendCompute agent: lends this machine's idle CPU to the coordinator, on the owner's terms.
 
-    mesh-agent run       enroll (first time) and serve jobs
-    mesh-agent pause     stop sharing now; a running job is checkpointed and moves elsewhere
-    mesh-agent resume
-    mesh-agent status    show what the agent sees (runtime, idle time, policy)
-    mesh-agent stop      shut a running agent down cleanly (running jobs checkpoint and move elsewhere)
+    lc-agent run       enroll (first time) and serve jobs
+    lc-agent pause     stop sharing now; a running job is checkpointed and moves elsewhere
+    lc-agent resume
+    lc-agent status    show what the agent sees (runtime, idle time, policy)
+    lc-agent stop      shut a running agent down cleanly (running jobs checkpoint and move elsewhere)
 """
 import ipaddress
 import itertools
@@ -51,7 +51,7 @@ def insecure_url_reason(url: str) -> str | None:
         address = None
     if address is not None and (address.is_loopback or address.is_private or address in TAILSCALE_NET):
         return None
-    if os.getenv("MESH_ALLOW_INSECURE", "").lower() in ("1", "true", "yes"):
+    if os.getenv("LEND_ALLOW_INSECURE", "").lower() in ("1", "true", "yes"):
         return None
     return (f"refusing to use plain HTTP to {host}: tokens would cross the network unencrypted. "
             "Use the https://<machine>.<tailnet>.ts.net address from `tailscale serve`.")
@@ -68,22 +68,22 @@ def pid_path() -> Path:
 
 
 def stop_request_path() -> Path:
-    """`mesh-agent stop` creates this file; the running agent sees it within a heartbeat. A file works the
+    """`lc-agent stop` creates this file; the running agent sees it within a heartbeat. A file works the
     same on every OS (Windows has no SIGTERM to send to a console process)."""
     return state_dir() / "stop-requested"
 
 
 def is_agent(command: list[str]) -> bool:
-    """`mesh-agent run` itself (python plus the script, or the Windows .exe), not `uv run` or a shell."""
+    """`lc-agent run` itself (python plus the script, or the Windows .exe), not `uv run` or a shell."""
     names = [part.replace("\\", "/").rsplit("/", 1)[-1].lower() for part in command]  # Windows paths too
     if not names or names[0].startswith(("uv", "sh", "bash", "zsh", "pwsh", "powershell")):
         return False
-    return any(name in ("mesh-agent", "mesh-agent.exe") and following == "run"
+    return any(name in ("lc-agent", "lc-agent.exe", "mesh-agent", "mesh-agent.exe") and following == "run"
                for name, following in itertools.pairwise(names))
 
 
 def running_agent_pid() -> int | None:
-    """The pid of a live `mesh-agent run` on this machine, if any (ignores stale pid files)."""
+    """The pid of a live `lc-agent run` on this machine, if any (ignores stale pid files)."""
     try:
         pid = int(pid_path().read_text().strip())
         if is_agent(psutil.Process(pid).cmdline()):
@@ -100,7 +100,7 @@ def running_agent_pid() -> int | None:
 
 
 def credentials_path() -> Path:
-    return Path(os.getenv("MESH_AGENT_STATE", str(state_dir() / "node.json")))
+    return Path(os.getenv("LEND_AGENT_STATE", str(state_dir() / "node.json")))
 
 
 def load_credentials() -> dict | None:
@@ -290,7 +290,7 @@ class RuntimeState:
         if runtime is None:
             self.runtime, self.problem = None, detail
         elif not runtime.image_exists(self.policy.runner_image):
-            self.runtime, self.problem = None, f"runner image not built for {runtime.name} (run `mesh setup worker`)"
+            self.runtime, self.problem = None, f"runner image not built for {runtime.name} (run `lc setup worker`)"
         else:
             if self.runtime is None:
                 print(f"Using {detail}", flush=True)
@@ -312,7 +312,7 @@ def capabilities(policy: Policy, runtime: Runtime | None) -> dict:
 
 
 def run() -> None:
-    url = os.getenv("MESH_COORDINATOR_URL", "http://127.0.0.1:8000").rstrip("/")
+    url = os.getenv("LEND_COORDINATOR_URL", "http://127.0.0.1:8000").rstrip("/")
     if reason := insecure_url_reason(url):
         raise SystemExit(reason)
     if (other := running_agent_pid()) is not None and other != os.getpid():
@@ -336,9 +336,9 @@ def _serve(url: str) -> None:
     credentials = load_credentials()
     with httpx.Client(timeout=15) as client:
         while credentials is None:
-            join_token = os.getenv("MESH_JOIN_TOKEN", "")
+            join_token = os.getenv("LEND_JOIN_TOKEN", "")
             if not join_token:
-                raise SystemExit("Set MESH_JOIN_TOKEN (ask the coordinator admin) to enroll this machine")
+                raise SystemExit("Set LEND_JOIN_TOKEN (ask the coordinator admin) to enroll this machine")
             try:
                 credentials = enroll(client, url, join_token)
             except (httpx.HTTPError, OSError) as exc:
@@ -448,14 +448,14 @@ def drain(worker: "Worker", client: httpx.Client, url: str, node_id: str, header
 
 
 def stop(args: list[str]) -> None:
-    """`mesh-agent stop [--force] [--timeout SECONDS]`: ask the running agent to shut down and wait."""
+    """`lc-agent stop [--force] [--timeout SECONDS]`: ask the running agent to shut down and wait."""
     force = "--force" in args
     timeout = DRAIN_SECONDS + 30.0
     if "--timeout" in args:
         try:
             timeout = float(args[args.index("--timeout") + 1])
         except (IndexError, ValueError):
-            raise SystemExit("usage: mesh-agent stop [--force] [--timeout SECONDS]") from None
+            raise SystemExit("usage: lc-agent stop [--force] [--timeout SECONDS]") from None
     pid = running_agent_pid()
     if pid is None:
         stop_request_path().unlink(missing_ok=True)
@@ -504,7 +504,7 @@ def status() -> None:
     print(f"Node:              {credentials['node_id'] if credentials else 'not enrolled'}")
     if credentials:
         print(f"Pairing code:      {credentials['pairing_code']}")
-    print(f"Coordinator:       {os.getenv('MESH_COORDINATOR_URL', '(MESH_COORDINATOR_URL not set)')}")
+    print(f"Coordinator:       {os.getenv('LEND_COORDINATOR_URL', '(LEND_COORDINATOR_URL not set)')}")
     print(f"Container runtime: {detail}")
     if runtime:
         built = runtime.image_exists(policy.runner_image)
@@ -514,7 +514,7 @@ def status() -> None:
             print(f"Languages offered: {', '.join(policy.languages)} (built on first use; "
                   f"single-language images ready: {', '.join(ready) or 'none yet'})")
         else:
-            print("Languages offered: none (MESH_LANGUAGES=none): only jobs that need no language run here")
+            print("Languages offered: none (LEND_LANGUAGES=none): only jobs that need no language run here")
     print(f"Setup steps:       {'allowed (jobs may install packages)' if policy.allow_setup else 'not allowed'}")
     print(f"User idle:         {'unknown' if idle is None else f'{idle:.0f}s'}")
     print(f"Would accept jobs: {'yes' if accepting else 'no'} ({reason})")
@@ -537,13 +537,13 @@ def main(argv: list[str] | None = None) -> None:
     elif command == "stop":
         stop(args[1:])
     elif command == "dockerfile":
-        # Shows exactly what this worker would build for a job, e.g. `mesh-agent dockerfile python node`.
+        # Shows exactly what this worker would build for a job, e.g. `lc-agent dockerfile python node`.
         try:
             print(dockerfile(args[1:]) if args[1:] else base_dockerfile(), end="")
         except LanguageError as exc:
             raise SystemExit(str(exc)) from exc
     else:
-        raise SystemExit("usage: mesh-agent [run|pause|resume|status|stop|dockerfile [languages...]]")
+        raise SystemExit("usage: lc-agent [run|pause|resume|status|stop|dockerfile [languages...]]")
 
 
 if __name__ == "__main__":

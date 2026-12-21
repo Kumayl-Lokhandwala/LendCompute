@@ -1,46 +1,46 @@
-# Using MeshCompute
+# Using LendCompute
 
 This guide is for the admin, the person who sends jobs. It assumes the setup in [SETUP.md](SETUP.md) is
 done and at least one friend's machine is approved.
 
-Run `mesh` as `uv run mesh …` inside the repository. To use it from any folder, add an alias to your
+Run `lc` as `uv run lc …` inside the repository. To use it from any folder, add an alias to your
 shell profile (`~/.zshrc` or `~/.bashrc`):
 
 ```sh
-alias mesh='uv run --project /path/to/MeshCompute mesh'
+alias lc='uv run --project /path/to/LendCompute lc'
 ```
 
-The examples below write plain `mesh`.
+The examples below write plain `lc`.
 
-- [Run a script or project: `mesh run`](#run-a-script-or-project-mesh-run)
+- [Run a script or project: `lc run`](#run-a-script-or-project-lc-run)
 - [Languages](#languages)
 - [Dependencies](#dependencies)
-- [Fan out over many inputs: `mesh map`](#fan-out-over-many-inputs-mesh-map)
+- [Fan out over many inputs: `lc map`](#fan-out-over-many-inputs-lc-map)
 - [From Python: the SDK](#from-python-the-sdk)
-- [Watch everything: `mesh dashboard`](#watch-everything-mesh-dashboard)
+- [Watch everything: `lc dashboard`](#watch-everything-lc-dashboard)
 - [Writing a good job](#writing-a-good-job)
 - [Command reference](#command-reference)
 
-## Run a script or project: `mesh run`
+## Run a script or project: `lc run`
 
 ```sh
-mesh run hello.py                               # one file
-mesh run bench.js                               # also .ts .go .java .c .cpp .rs .sh
-mesh run . -- python train.py --epochs 3        # a folder, with a command after --
-mesh run ./engine -- cargo run --release        # any language
-mesh run examples/tiny-llm                      # a folder whose mesh.toml says what to run
-mesh run train.py --cpus 4 --memory 6GiB --timeout 8h --requirements requirements.txt
+lc run hello.py                               # one file
+lc run bench.js                               # also .ts .go .java .c .cpp .rs .sh
+lc run . -- python train.py --epochs 3        # a folder, with a command after --
+lc run ./engine -- cargo run --release        # any language
+lc run examples/tiny-llm                      # a folder whose lc.toml says what to run
+lc run train.py --cpus 4 --memory 6GiB --timeout 8h --requirements requirements.txt
 ```
 
 What happens:
 
 1. The folder (or file) is bundled and uploaded. Uploads are content-addressed, so an unchanged project
    isn't sent twice. `.git`, virtualenvs, `__pycache__`, `node_modules` and **secrets such as `.env`,
-   `*.pem` and `*.key`** are always left out. Add your own patterns to `.meshignore` or to `exclude` in
-   `mesh.toml`.
+   `*.pem` and `*.key`** are always left out. Add your own patterns to `.lcignore` or to `exclude` in
+   `lc.toml`.
 2. The CLI prints the languages and dependencies it detected, then submits the job.
 3. A free machine takes it, the log streams to your terminal, and when the job ends everything it wrote
-   to `$MESH_OUTPUT_DIR` is downloaded to `mesh-results/<name>-<id>/`.
+   to `$LEND_OUTPUT_DIR` is downloaded to `lc-results/<name>-<id>/`.
 
 If no machine can take the job yet, the CLI says why, for each machine:
 
@@ -48,8 +48,8 @@ If no machine can take the job yet, the CLI says why, for each machine:
 waiting: maya-mbp: shares 4 cores, job needs 6; sam-thinkpad: owner active 40s ago
 ```
 
-Ctrl+C stops *watching*; the job keeps running. Watch again with `mesh logs -f <id>`, and stop the job
-with `mesh cancel <id>`. Use `--detach` (`-d`) to submit and return immediately.
+Ctrl+C stops *watching*; the job keeps running. Watch again with `lc logs -f <id>`, and stop the job
+with `lc cancel <id>`. Use `--detach` (`-d`) to submit and return immediately.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -64,9 +64,9 @@ with `mesh cancel <id>`. Use `--detach` (`-d`) to submit and return immediately.
 | `--env`, `-e` | | `KEY=VALUE` for the job (repeatable) |
 | `--name` | folder or file name | Job name |
 | `--detach`, `-d` | | Don't wait |
-| `--results` | `mesh-results` | Where outputs are downloaded |
+| `--results` | `lc-results` | Where outputs are downloaded |
 
-All of these can live in `mesh.toml` instead; see [CONFIGURATION.md](CONFIGURATION.md#per-job-meshtoml).
+All of these can live in `lc.toml` instead; see [CONFIGURATION.md](CONFIGURATION.md#per-job-lctoml).
 
 ## Languages
 
@@ -90,13 +90,13 @@ Every image also has bash, git, curl, wget, jq, sqlite3, zip and unzip. The CLI 
 - for a program in your project (`./simulate`), from the source files;
 - from dependency files, and from `requirements` (python).
 
-It prints what it chose, e.g. `languages: Go (detected; change with --lang or languages in mesh.toml)`.
+It prints what it chose, e.g. `languages: Go (detected; change with --lang or languages in lc.toml)`.
 Detection is a best guess: a script that merely mentions `python3` will include Python. Choose yourself
 with `--lang` or `languages = [...]`; `--lang none` gives the bare base image.
 
 The first job needing a language on a machine builds its image there, which takes from under a minute
 to a few minutes, and the build output appears in that job's log. Each machine's owner chooses what
-their machine builds (`MESH_LANGUAGES`), and jobs only go to machines that offer their languages.
+their machine builds (`LEND_LANGUAGES`), and jobs only go to machines that offer their languages.
 
 ## Dependencies
 
@@ -120,47 +120,47 @@ detected, and the CLI prints `dependencies: npm packages (detected; skip with --
 - Packages that compile native code (node-gyp modules, crates using `cc`) need the C toolchain: add `c`
   to `languages` (and `python` for node-gyp).
 - Anything else, such as downloading a dataset or a model, goes in a `setup` command. It can write to
-  `$MESH_CACHE_DIR`, which the job reads later.
-- **Workers run the setup step only if their owner allows it** (`MESH_ALLOW_SETUP=true`). Otherwise the
+  `$LEND_CACHE_DIR`, which the job reads later.
+- **Workers run the setup step only if their owner allows it** (`LEND_ALLOW_SETUP=true`). Otherwise the
   job waits with `doesn't allow setup steps`.
 
-## Fan out over many inputs: `mesh map`
+## Fan out over many inputs: `lc map`
 
 ```sh
-mesh map sweep.py --inputs params.jsonl --cpus 1 --memory 512MiB
-mesh map ./tuner --inputs grid.jsonl --cpus 2 -- cargo run --release
+lc map sweep.py --inputs params.jsonl --cpus 1 --memory 512MiB
+lc map ./tuner --inputs grid.jsonl --cpus 2 -- cargo run --release
 ```
 
 - One job per input: a `.jsonl` file (one JSON value per line), a `.json` list, or a text file (one
   string per line).
 - Jobs are packed onto every free machine, as many at once as each owner's shared cores allow.
-- Each job reads its input from the JSON file at `$MESH_INPUT`, and may write
-  `$MESH_OUTPUT_DIR/result.json`.
-- Results land in `mesh-results/<name>-<id>/results.jsonl`, in input order, with each job's status.
+- Each job reads its input from the JSON file at `$LEND_INPUT`, and may write
+  `$LEND_OUTPUT_DIR/result.json`.
+- Results land in `lc-results/<name>-<id>/results.jsonl`, in input order, with each job's status.
 
 ```python
 # sweep.py
 import json, os
-params = json.load(open(os.environ["MESH_INPUT"]))
+params = json.load(open(os.environ["LEND_INPUT"]))
 score = train_and_score(**params)
-with open(os.path.join(os.environ["MESH_OUTPUT_DIR"], "result.json"), "w") as f:
+with open(os.path.join(os.environ["LEND_OUTPUT_DIR"], "result.json"), "w") as f:
     json.dump({"params": params, "score": score}, f)
 ```
 
 ## From Python: the SDK
 
 ```python
-from mesh_cli import Mesh
+from lc_cli import LendCompute
 
 def evaluate(params):                   # a top-level function; arguments and results are JSON
     return {"lr": params["lr"], "score": train_and_score(params)}
 
 if __name__ == "__main__":              # required: workers import this file
-    mesh = Mesh()
-    results = mesh.map(evaluate, [{"lr": 0.1}, {"lr": 0.01}], cpus=2, memory="2GiB",
+    lc = LendCompute()
+    results = lc.map(evaluate, [{"lr": 0.1}, {"lr": 0.01}], cpus=2, memory="2GiB",
                        requirements="requirements.txt")
 
-    job = mesh.run("train.py", project=".", cpus=4, memory="6GiB", timeout="8h")
+    job = lc.run("train.py", project=".", cpus=4, memory="6GiB", timeout="8h")
     job.wait(stream_logs=True)
     job.download("results/")
 ```
@@ -168,12 +168,12 @@ if __name__ == "__main__":              # required: workers import this file
 `map` ships the function's file and its folder, calls the function once per item on the workers, and
 returns the results in order. Pass `return_exceptions=True` to get failures as values instead of an
 exception. Results travel as JSON, never as pickles, so a misbehaving worker can't run code on your
-machine. To use the SDK from another project: `uv add --editable /path/to/MeshCompute/cli`.
+machine. To use the SDK from another project: `uv add --editable /path/to/LendCompute/cli`.
 
-## Watch everything: `mesh dashboard`
+## Watch everything: `lc dashboard`
 
 ```sh
-uv run mesh dashboard
+uv run lc dashboard
 ```
 
 | Key | Action |
@@ -193,17 +193,17 @@ Queued jobs show why they're waiting, in yellow.
 
 A job is a command that starts, computes, and exits. Exit code 0 means success.
 
-- **Write results to `$MESH_OUTPUT_DIR`.** Only that folder comes back. Your project folder is a
+- **Write results to `$LEND_OUTPUT_DIR`.** Only that folder comes back. Your project folder is a
   writable copy that is thrown away.
-- **Use the cores you were given.** `$MESH_CPUS` holds the count, and `OMP_NUM_THREADS` and
-  `MKL_NUM_THREADS` are set to match. For Python multiprocessing, use `int(os.environ["MESH_CPUS"])`
+- **Use the cores you were given.** `$LEND_CPUS` holds the count, and `OMP_NUM_THREADS` and
+  `MKL_NUM_THREADS` are set to match. For Python multiprocessing, use `int(os.environ["LEND_CPUS"])`
   workers.
 - **Checkpoint anything longer than a few minutes.** When the owner comes back, the job receives
-  SIGTERM and has 30 seconds to save state into `$MESH_CHECKPOINT_DIR`. On the next machine, the folder
+  SIGTERM and has 30 seconds to save state into `$LEND_CHECKPOINT_DIR`. On the next machine, the folder
   is restored before the job starts: check for a checkpoint and continue from it. The agent also uploads
   changed checkpoints every 10 minutes. Write checkpoints atomically (write a temp file, then rename).
 - **Don't expect the network.** Downloads belong in the setup step (`requirements`, dependency files or
-  `setup`), and their results in `$MESH_CACHE_DIR`.
+  `setup`), and their results in `$LEND_CACHE_DIR`.
 - **Treat checkpoints and inputs as untrusted** if you didn't write them. In PyTorch, load with
   `torch.load(path, weights_only=True)`.
 - **Write temporary files to `$HOME` or `$TMPDIR`**, not `/tmp`: `/tmp` is small and can't run programs.
@@ -214,7 +214,7 @@ A minimal checkpointing loop:
 ```python
 import json, os, signal, sys
 
-ckpt = os.path.join(os.environ["MESH_CHECKPOINT_DIR"], "state.json")
+ckpt = os.path.join(os.environ["LEND_CHECKPOINT_DIR"], "state.json")
 state = json.load(open(ckpt)) if os.path.exists(ckpt) else {"step": 0}
 
 def save(*_):
@@ -237,28 +237,28 @@ complete examples.
 
 | Command | What it does |
 |---|---|
-| `mesh run <file or folder> [-- command]` | Run a job, stream its log, download its outputs |
-| `mesh map <file or folder> --inputs <file> [-- command]` | One job per input; collect `results.jsonl` |
-| `mesh jobs` | Recent jobs, with waiting reasons for queued ones |
-| `mesh job <id>` | One job in detail (an 8-character prefix is enough) |
-| `mesh logs [-f] <id>` | Print or follow a job's log |
-| `mesh download <id> [--checkpoint]` | Download a job's outputs, or its latest checkpoint |
-| `mesh cancel <id>` | Cancel a queued or running job |
-| `mesh status` | Machines: approval, availability, capacity |
-| `mesh approve <machine> --pairing-code <code>` | Approve a pending machine |
-| `mesh revoke <machine>` | Reject a pending machine, or cut off an approved one immediately |
-| `mesh remove <machine>` | Forget a machine entirely |
-| `mesh audit` | Security log: enrollments, approvals, submissions, failed logins |
-| `mesh dashboard` | The live terminal dashboard |
-| `mesh doctor` | Check this machine's setup |
-| `mesh setup coordinator` / `mesh setup worker` | The setup wizards (the `setup-*` scripts run these) |
+| `lc run <file or folder> [-- command]` | Run a job, stream its log, download its outputs |
+| `lc map <file or folder> --inputs <file> [-- command]` | One job per input; collect `results.jsonl` |
+| `lc jobs` | Recent jobs, with waiting reasons for queued ones |
+| `lc job <id>` | One job in detail (an 8-character prefix is enough) |
+| `lc logs [-f] <id>` | Print or follow a job's log |
+| `lc download <id> [--checkpoint]` | Download a job's outputs, or its latest checkpoint |
+| `lc cancel <id>` | Cancel a queued or running job |
+| `lc status` | Machines: approval, availability, capacity |
+| `lc approve <machine> --pairing-code <code>` | Approve a pending machine |
+| `lc revoke <machine>` | Reject a pending machine, or cut off an approved one immediately |
+| `lc remove <machine>` | Forget a machine entirely |
+| `lc audit` | Security log: enrollments, approvals, submissions, failed logins |
+| `lc dashboard` | The live terminal dashboard |
+| `lc doctor` | Check this machine's setup |
+| `lc setup coordinator` / `lc setup worker` | The setup wizards (the `setup-*` scripts run these) |
 
 On a worker:
 
 | Command | What it does |
 |---|---|
-| `mesh-agent run` | Enroll (first time) and lend compute (`start-worker` runs this) |
-| `mesh-agent stop [--force]` | Shut the worker down cleanly (`stop-worker` runs this) |
-| `mesh-agent pause` / `resume` | Stop or resume sharing without stopping the worker |
-| `mesh-agent status` | What the agent sees: runtime, images, languages, idle time, policy |
-| `mesh-agent dockerfile [languages…]` | Print the Dockerfile this worker would build |
+| `lc-agent run` | Enroll (first time) and lend compute (`start-worker` runs this) |
+| `lc-agent stop [--force]` | Shut the worker down cleanly (`stop-worker` runs this) |
+| `lc-agent pause` / `resume` | Stop or resume sharing without stopping the worker |
+| `lc-agent status` | What the agent sees: runtime, images, languages, idle time, policy |
+| `lc-agent dockerfile [languages…]` | Print the Dockerfile this worker would build |

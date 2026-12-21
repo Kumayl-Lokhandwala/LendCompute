@@ -10,6 +10,7 @@ from pathlib import Path
 import psutil
 
 from .languages import BASE_IMAGE, LANGUAGES, LanguageError, normalize
+from .legacy import home_dir
 
 DEFAULT_IMAGE = BASE_IMAGE
 # User input within this many seconds counts as "the owner is back" and preempts a running job.
@@ -17,7 +18,7 @@ ACTIVITY_PREEMPT_SECONDS = 10
 
 
 def state_dir() -> Path:
-    return Path(os.getenv("MESH_AGENT_HOME", str(Path.home() / ".meshcompute"))).expanduser()
+    return Path(os.getenv("LEND_AGENT_HOME") or home_dir()).expanduser()
 
 
 def pause_path() -> Path:
@@ -41,8 +42,8 @@ def _env_list(name: str) -> list[str]:
 
 
 def _env_languages() -> list[str]:
-    """MESH_LANGUAGES: 'all' (default), 'none', or a list such as 'python,node'."""
-    value = os.getenv("MESH_LANGUAGES", "all").strip().lower()
+    """LEND_LANGUAGES: 'all' (default), 'none', or a list such as 'python,node'."""
+    value = os.getenv("LEND_LANGUAGES", "all").strip().lower()
     if value in ("", "all", "*"):
         return list(LANGUAGES)
     if value == "none":
@@ -50,7 +51,7 @@ def _env_languages() -> list[str]:
     try:
         return normalize(value)
     except LanguageError as exc:
-        print(f"MESH_LANGUAGES: {exc}; offering no languages until it is fixed", flush=True)
+        print(f"LEND_LANGUAGES: {exc}; offering no languages until it is fixed", flush=True)
         return []
 
 
@@ -82,28 +83,28 @@ class Policy:
     @classmethod
     def from_env(cls) -> "Policy":
         hours = None
-        if match := re.fullmatch(r"\s*(\d{1,2})\s*-\s*(\d{1,2})\s*", os.getenv("MESH_SHARE_HOURS", "")):
+        if match := re.fullmatch(r"\s*(\d{1,2})\s*-\s*(\d{1,2})\s*", os.getenv("LEND_SHARE_HOURS", "")):
             start, end = int(match[1]), int(match[2])
             if 0 <= start <= 23 and 0 <= end <= 24:
                 hours = (start, end % 24)
-        cores = os.getenv("MESH_SHARE_CPU_CORES", "")
-        memory_gib = os.getenv("MESH_SHARE_MEMORY_GB", "")
+        cores = os.getenv("LEND_SHARE_CPU_CORES", "")
+        memory_gib = os.getenv("LEND_SHARE_MEMORY_GB", "")
         return cls(
-            idle_seconds=_env_float("MESH_IDLE_SECONDS", 300),
-            max_cpu_percent=_env_float("MESH_MAX_CPU_PERCENT", 30),
-            require_ac_power=_env_bool("MESH_REQUIRE_AC_POWER", True),
-            min_battery_percent=_env_float("MESH_MIN_BATTERY_PERCENT", 50),
+            idle_seconds=_env_float("LEND_IDLE_SECONDS", 300),
+            max_cpu_percent=_env_float("LEND_MAX_CPU_PERCENT", 30),
+            require_ac_power=_env_bool("LEND_REQUIRE_AC_POWER", True),
+            min_battery_percent=_env_float("LEND_MIN_BATTERY_PERCENT", 50),
             share_hours=hours,
             share_cpu_cores=max(1, int(cores)) if cores.isdigit() else None,
             share_memory_bytes=int(float(memory_gib) * 1024**3) if memory_gib else None,
-            preempt_on_activity=_env_bool("MESH_PREEMPT_ON_ACTIVITY", True),
-            allow_setup=_env_bool("MESH_ALLOW_SETUP", False),
-            runner_image=os.getenv("MESH_RUNNER_IMAGE", DEFAULT_IMAGE),
-            extra_images=_env_list("MESH_ALLOWED_IMAGES"),
+            preempt_on_activity=_env_bool("LEND_PREEMPT_ON_ACTIVITY", True),
+            allow_setup=_env_bool("LEND_ALLOW_SETUP", False),
+            runner_image=os.getenv("LEND_RUNNER_IMAGE", DEFAULT_IMAGE),
+            extra_images=_env_list("LEND_ALLOWED_IMAGES"),
             languages=_env_languages(),
-            max_job_seconds=int(_env_float("MESH_MAX_JOB_HOURS", 12) * 3600),
-            max_job_disk_bytes=int(_env_float("MESH_MAX_JOB_DISK_GB", 20) * 1024**3),
-            max_env_cache_bytes=int(_env_float("MESH_MAX_ENV_CACHE_GB", 30) * 1024**3),
+            max_job_seconds=int(_env_float("LEND_MAX_JOB_HOURS", 12) * 3600),
+            max_job_disk_bytes=int(_env_float("LEND_MAX_JOB_DISK_GB", 20) * 1024**3),
+            max_env_cache_bytes=int(_env_float("LEND_MAX_ENV_CACHE_GB", 30) * 1024**3),
         )
 
 
@@ -161,7 +162,7 @@ def availability(policy: Policy, *, busy: bool, cpu_percent: float) -> tuple[boo
     if policy.idle_seconds > 0:
         idle = user_idle_seconds()
         if idle is None:
-            return False, "cannot measure user idle time (set MESH_IDLE_SECONDS=0 to share anyway)"
+            return False, "cannot measure user idle time (set LEND_IDLE_SECONDS=0 to share anyway)"
         if busy and policy.preempt_on_activity and idle < ACTIVITY_PREEMPT_SECONDS:
             return False, "owner is using the machine"
         if not busy and idle < policy.idle_seconds:

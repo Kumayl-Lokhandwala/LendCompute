@@ -43,7 +43,7 @@ export function Footer() {
             href={site.github}
             target="_blank"
             rel="noreferrer"
-            aria-label="MeshCompute on GitHub"
+            aria-label="LendCompute on GitHub"
             className="mt-6 inline-flex size-9 items-center justify-center rounded-lg border text-muted-foreground transition hover:text-foreground"
           >
             <GithubIcon className="size-4" />
@@ -73,7 +73,7 @@ export function Footer() {
       </div>
       <div className="border-t">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-6 py-6 text-xs text-muted-foreground/70 sm:flex-row">
-          <span>© {new Date().getFullYear()} MeshCompute · Open source under the MIT license</span>
+          <span>© {new Date().getFullYear()} LendCompute · Open source under the MIT license</span>
           <span>Built for friends who share.</span>
         </div>
       </div>

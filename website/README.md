@@ -1,6 +1,6 @@
-# MeshCompute website
+# LendCompute website
 
-The landing page for MeshCompute: Next.js 16, Tailwind CSS 4, shadcn/ui, Magic UI and Aceternity UI.
+The landing page for LendCompute: Next.js 16, Tailwind CSS 4, shadcn/ui, Magic UI and Aceternity UI.
 It builds to a fully static site (`out/`), so any static host can serve it for free.
 
 ## Develop
@@ -23,7 +23,7 @@ deploy. Every push to `main` redeploys. The site URL is picked up automatically 
 **GitHub Pages:** build with the repo name as base path, then publish `out/`:
 
 ```sh
-SITE_URL=https://<user>.github.io/MeshCompute NEXT_BASE_PATH=/MeshCompute npm run build
+SITE_URL=https://<user>.github.io/LendCompute NEXT_BASE_PATH=/LendCompute npm run build
 ```
 
 ## Edit

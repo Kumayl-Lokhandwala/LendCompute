@@ -5,8 +5,8 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
-from mesh_agent.executor import JobRun
-from mesh_agent.languages import (
+from lc_agent.executor import JobRun
+from lc_agent.languages import (
     BASE_IMAGE,
     LanguageError,
     base_dockerfile,
@@ -15,8 +15,8 @@ from mesh_agent.languages import (
     image_for,
     normalize,
 )
-from mesh_agent.policy import Policy
-from mesh_cli.bundle import BundleError, JobSpec
+from lc_agent.policy import Policy
+from lc_cli.bundle import BundleError, JobSpec
 from test_agent import FakeAPI, FakeRuntime, agent_home, fake_engine, job_for, make_tar  # noqa: F401 - fixtures
 
 
@@ -49,7 +49,7 @@ def test_normalize_accepts_aliases_and_orders_canonically():
 
 def test_image_names_follow_the_language_set():
     assert image_for([]) == BASE_IMAGE
-    assert image_for(["c", "python"]) == image_for(["python", "c"]) == "meshcompute/runner-python-c:0.3"
+    assert image_for(["c", "python"]) == image_for(["python", "c"]) == "lendcompute/runner-python-c:0.3"
 
 
 def test_base_image_has_tools_but_no_languages():
@@ -100,7 +100,7 @@ class BuildingRuntime(FakeRuntime):
             tag, dockerfile_path = args[2], args[4]
             BuildingRuntime.builds.append((tag, Path(dockerfile_path).read_text()))
             BuildingRuntime.built.add(tag)
-            return [sys.executable, "-c", "print('STEP 1/4: FROM meshcompute/runner')"]
+            return [sys.executable, "-c", "print('STEP 1/4: FROM lendcompute/runner')"]
         return super().cmd(*args)
 
 
@@ -122,7 +122,7 @@ def test_language_image_is_built_once_then_reused(building):
     job = job_for(BUNDLE, languages=["node"])
     result, api = run_with(building, job)
     assert result["exit_code"] == 0, result
-    assert [tag for tag, _ in building.builds] == ["meshcompute/runner-node:0.3"]
+    assert [tag for tag, _ in building.builds] == ["lendcompute/runner-node:0.3"]
     assert f"FROM {BASE_IMAGE}" in building.builds[0][1]
     assert "building the image for Node.js" in api.log_text and "STEP 1/4" in api.log_text
     result, api = run_with(building, job)
@@ -149,6 +149,6 @@ def test_failed_build_fails_the_job(building, monkeypatch):
         return FakeRuntime.cmd(self, *args)
     monkeypatch.setattr(BuildingRuntime, "cmd", failing_cmd)
     api = FakeAPI(BUNDLE)
-    with pytest.raises(ValueError, match=r"building image meshcompute/runner-go:0.3 failed \(exit code 100\)"):
+    with pytest.raises(ValueError, match=r"building image lendcompute/runner-go:0.3 failed \(exit code 100\)"):
         run_with(building, job_for(BUNDLE, languages=["go"]), api=api)
     assert "unable to fetch" in api.log_text

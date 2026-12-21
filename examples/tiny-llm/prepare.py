@@ -4,7 +4,7 @@ import pathlib
 import urllib.request
 
 URL = "https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt"
-cache = pathlib.Path(os.environ["MESH_CACHE_DIR"])
+cache = pathlib.Path(os.environ["LEND_CACHE_DIR"])
 cache.mkdir(parents=True, exist_ok=True)
 target = cache / "input.txt"
 try:

@@ -1,6 +1,6 @@
 # Flows
 
-Sequence diagrams for the main things that happen in MeshCompute. The components are described in
+Sequence diagrams for the main things that happen in LendCompute. The components are described in
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 1. A friend joins and you approve them
@@ -8,7 +8,7 @@ Sequence diagrams for the main things that happen in MeshCompute. The components
 ```mermaid
 sequenceDiagram
     actor Friend
-    participant Agent as mesh-agent (friend's laptop)
+    participant Agent as lc-agent (friend's laptop)
     participant Coord as Coordinator (your machine)
     actor You
 
@@ -23,7 +23,7 @@ sequenceDiagram
         Coord-->>Agent: approval = pending
     end
     Friend-->>You: reads the code aloud (call or message)
-    You->>Coord: mesh dashboard: select machine, press a, type 4F5F-C331
+    You->>Coord: lc dashboard: select machine, press a, type 4F5F-C331
     Note over Coord: Code compared in constant time.<br/>5 wrong codes revoke the machine.
     Coord-->>You: Approved
     Agent->>Coord: heartbeat
@@ -34,17 +34,17 @@ sequenceDiagram
 Why the code matters: the join token only lets a machine *ask* to join. The code on the friend's screen
 proves that the pending machine in your list is really theirs, and not someone who got hold of the token.
 
-## 2. A job, from `mesh run` to results
+## 2. A job, from `lc run` to results
 
 ```mermaid
 sequenceDiagram
     actor You
-    participant CLI as mesh CLI
+    participant CLI as lc CLI
     participant Coord as Coordinator
-    participant Agent as mesh-agent
+    participant Agent as lc-agent
     participant Engine as Docker / Podman
 
-    You->>CLI: mesh run ./project -- node app.js
+    You->>CLI: lc run ./project -- node app.js
     CLI->>CLI: detect languages and dependencies, bundle files (skip secrets)
     CLI->>Coord: PUT /bundles/{sha256} (skipped if already uploaded)
     CLI->>Coord: POST /jobs
@@ -63,13 +63,13 @@ sequenceDiagram
         Agent->>Coord: heartbeat (renews the lease)
         CLI->>Coord: GET /jobs/{id}/logs (streamed to your terminal)
     end
-    Agent->>Coord: POST /jobs/{id}/output (tar of $MESH_OUTPUT_DIR)
+    Agent->>Coord: POST /jobs/{id}/output (tar of $LEND_OUTPUT_DIR)
     Agent->>Coord: POST /jobs/{id}/result (exit code)
     CLI->>Coord: GET /jobs/{id}/output
-    CLI->>You: mesh-results/project-1a2b3c4d/
+    CLI->>You: lc-results/project-1a2b3c4d/
 ```
 
-`mesh map` is the same flow with one job per input. The jobs share a group id, spread across every
+`lc map` is the same flow with one job per input. The jobs share a group id, spread across every
 machine with room, and their `result.json` files are collected into `results.jsonl` in input order.
 
 ## 3. The owner comes back (preemption and resume)
@@ -77,14 +77,14 @@ machine with room, and their `result.json` files are collected into `results.jso
 ```mermaid
 sequenceDiagram
     actor Owner
-    participant Agent as mesh-agent
+    participant Agent as lc-agent
     participant Job as Job container
     participant Coord as Coordinator
     participant Other as Another worker
 
     Owner->>Agent: touches the keyboard (or unplugs, or pauses)
     Agent->>Job: SIGTERM
-    Note over Job: 30 s to save state to $MESH_CHECKPOINT_DIR, then SIGKILL
+    Note over Job: 30 s to save state to $LEND_CHECKPOINT_DIR, then SIGKILL
     Agent->>Coord: POST /jobs/{id}/checkpoint
     Agent->>Coord: POST /jobs/{id}/result (preempted)
     Coord->>Coord: back to queued, attempt refunded
@@ -95,14 +95,14 @@ sequenceDiagram
 ```
 
 Jobs that never write a checkpoint simply start again from the beginning on the next machine. The agent
-also uploads changed checkpoints every 10 minutes (`MESH_CHECKPOINT_SYNC_SECONDS`), so a crash or a
+also uploads changed checkpoints every 10 minutes (`LEND_CHECKPOINT_SYNC_SECONDS`), so a crash or a
 closed lid loses at most that much work.
 
 ## 4. A laptop disappears (lease expiry)
 
 ```mermaid
 sequenceDiagram
-    participant Agent as mesh-agent
+    participant Agent as lc-agent
     participant Coord as Coordinator
     Agent->>Coord: heartbeat (renews leases)
     Note over Agent: lid closed, Wi-Fi gone, or crash
@@ -117,18 +117,18 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant Agent as mesh-agent
+    participant Agent as lc-agent
     participant Engine as Docker / Podman
     participant Hub as Docker Hub
-    Note over Agent: Job asks for ["go"], image meshcompute/runner-go:0.3 is missing
+    Note over Agent: Job asks for ["go"], image lendcompute/runner-go:0.3 is missing
     Agent->>Agent: generate the Dockerfile: FROM the base image, copy Go from golang:1-trixie
-    Agent->>Engine: build -t meshcompute/runner-go:0.3 (output goes to the job's log)
+    Agent->>Engine: build -t lendcompute/runner-go:0.3 (output goes to the job's log)
     Engine->>Hub: pull golang:1-trixie
     Engine-->>Agent: built (about 30 s here, it depends on the connection)
     Note over Agent: Later Go jobs reuse the image. Jobs needing it at the same time wait for one build.
 ```
 
-Machine owners control which languages their machine builds with `MESH_LANGUAGES`. The coordinator
+Machine owners control which languages their machine builds with `LEND_LANGUAGES`. The coordinator
 never sends a job to a machine that doesn't offer its languages.
 
 ## 6. Stopping
@@ -137,10 +137,10 @@ never sends a job to a machine that doesn't offer its languages.
 sequenceDiagram
     actor Owner
     participant Stop as stop-worker script
-    participant Agent as mesh-agent
+    participant Agent as lc-agent
     participant Coord as Coordinator
     Owner->>Stop: ./scripts/stop-worker.sh
-    Stop->>Agent: create ~/.meshcompute/stop-requested, wait for the process to exit
+    Stop->>Agent: create ~/.lendcompute/stop-requested, wait for the process to exit
     Agent->>Agent: stop taking jobs, SIGTERM running jobs (30 s to checkpoint)
     loop until every job is handed back (at most 2 minutes)
         Agent->>Coord: heartbeat: not accepting, "shutting down"

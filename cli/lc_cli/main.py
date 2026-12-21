@@ -1,4 +1,4 @@
-﻿"""`mesh`: run work on friends' idle machines and manage the cluster."""
+﻿"""`lc`: run work on friends' idle machines and manage the cluster."""
 from __future__ import annotations
 
 import json
@@ -11,15 +11,15 @@ from pathlib import Path
 from typing import Any
 
 import typer
-from mesh_agent.dependencies import describe as describe_install
-from mesh_agent.languages import describe
+from lc_agent.dependencies import describe as describe_install
+from lc_agent.languages import describe
 from rich.console import Console
 from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeElapsedColumn
 from rich.table import Table
 
 from . import setup as setup_commands
 from .bundle import BundleError, JobSpec, build_bundle, collect_files
-from .client import FINISHED, MeshClient, MeshError
+from .client import FINISHED, LendClient, LendError
 
 app = typer.Typer(help="Run work on friends' idle machines over your tailnet.", no_args_is_help=True,
                   pretty_exceptions_enable=False)
@@ -29,10 +29,10 @@ console = Console()
 err = Console(stderr=True)
 
 
-def client() -> MeshClient:
+def client() -> LendClient:
     try:
-        return MeshClient()
-    except MeshError as exc:
+        return LendClient()
+    except LendError as exc:
         err.print(f"[red]{exc}[/red]")
         raise typer.Exit(1) from exc
 
@@ -58,7 +58,7 @@ def ago(stamp: str | None) -> str:
 
 # ---------------------------------------------------------------- submitting work
 
-# How `mesh run <file>` runs one source file. Compiled languages build into $HOME (scratch space; /tmp is
+# How `lc run <file>` runs one source file. Compiled languages build into $HOME (scratch space; /tmp is
 # mounted noexec) and run the result.
 _COMPILE = 'mkdir -p "$HOME/bin" && {} -o "$HOME/bin/prog" "$0" && exec "$HOME/bin/prog"'
 SINGLE_FILE_RUNNERS = {
@@ -81,7 +81,7 @@ def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int |
               timeout: str | None, requirements: str | None, setup: str | None, image: str | None,
               env: list[str], lang: list[str] | None = None,
               no_install: bool = False) -> tuple[Path, list[Path] | None, JobSpec, str]:
-    """Work out the project root, files and spec for `mesh run`/`mesh map`."""
+    """Work out the project root, files and spec for `lc run`/`lc map`."""
     if not target.exists():
         raise BundleError(f"{target} does not exist")
     if target.is_dir():
@@ -89,7 +89,7 @@ def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int |
         spec = JobSpec.load(root)
         default_name = root.name
     else:
-        # A single file ships alone (plus its requirements file); mesh.toml applies to folder targets.
+        # A single file ships alone (plus its requirements file); lc.toml applies to folder targets.
         root = target.resolve().parent
         spec = JobSpec()
         files = [target.resolve()]
@@ -119,12 +119,12 @@ def _spec_for(target: Path, command: list[str], *, name: str | None, cpus: int |
     return root, files, spec, spec.name or default_name
 
 
-def _upload(mesh: MeshClient, root: Path, files: list[Path] | None, spec: JobSpec) -> str:
+def _upload(lc: LendClient, root: Path, files: list[Path] | None, spec: JobSpec) -> str:
     collected = collect_files(root, files, spec.exclude)
     install_given = spec.install is not None
     if spec.resolve_languages(root, collected):
         err.print(f"[dim]languages: {describe(spec.languages)} (detected; change with --lang or `languages` in "
-                  "mesh.toml)[/dim]")
+                  "lc.toml)[/dim]")
     elif not spec.image:
         err.print(f"[dim]languages: {describe(spec.languages)}[/dim]")
     if spec.install:
@@ -132,7 +132,7 @@ def _upload(mesh: MeshClient, root: Path, files: list[Path] | None, spec: JobSpe
         err.print(f"[dim]dependencies: {describe_install(spec.install)}{how}, installed once per machine in the "
                   "setup step (the worker's owner must allow setup steps)[/dim]")
     bundle = build_bundle(root, collected)
-    uploaded = mesh.upload_bundle(bundle)
+    uploaded = lc.upload_bundle(bundle)
     note = "uploaded" if uploaded else "already on the coordinator"
     err.print(f"[dim]bundle {bundle.sha256[:12]}: {bundle.files} files, {bundle.size / 1024**2:.1f} MiB ({note})[/dim]")
     return bundle.sha256
@@ -143,11 +143,11 @@ def _write_log(data: bytes) -> None:
     sys.stdout.flush()
 
 
-def _fetch_outputs(mesh: MeshClient, job: dict, results: Path) -> Path | None:
+def _fetch_outputs(lc: LendClient, job: dict, results: Path) -> Path | None:
     if not job.get("output_sha256"):
         return None
     dest = results / f"{job['name']}-{job['job_id'][:8]}"
-    mesh.download_output(job["job_id"], dest)
+    lc.download_output(job["job_id"], dest)
     return dest
 
 
@@ -160,12 +160,12 @@ RunCommand = typer.Argument(None, help="Command to run, after `--` (e.g. -- pyth
 
 @app.command()
 def run(
-    target: Path = typer.Argument(..., help="A script (train.py) or a project folder (with optional mesh.toml)"),
+    target: Path = typer.Argument(..., help="A script (train.py) or a project folder (with optional lc.toml)"),
     command: list[str] = RunCommand,
     name: str = typer.Option(None, help="Job name"),
-    cpus: int = typer.Option(None, min=1, help="CPU cores (default 1, or mesh.toml)"),
-    memory: str = typer.Option(None, help="Memory, e.g. 2GiB (default 1GiB, or mesh.toml)"),
-    timeout: str = typer.Option(None, help="Time limit, e.g. 90m or 8h (default 1h, or mesh.toml)"),
+    cpus: int = typer.Option(None, min=1, help="CPU cores (default 1, or lc.toml)"),
+    memory: str = typer.Option(None, help="Memory, e.g. 2GiB (default 1GiB, or lc.toml)"),
+    timeout: str = typer.Option(None, help="Time limit, e.g. 90m or 8h (default 1h, or lc.toml)"),
     requirements: str = typer.Option(None, help="requirements.txt to pip-install in a cached setup step"),
     setup: str = typer.Option(None, help="Setup command run once with network access, e.g. 'python download.py'"),
     image: str = typer.Option(None, help="Container image (must be allowed by the worker's owner)"),
@@ -173,40 +173,40 @@ def run(
     no_install: bool = NoInstallOption,
     env: list[str] = typer.Option([], "--env", "-e", help="KEY=VALUE environment variable for the job"),
     detach: bool = typer.Option(False, "--detach", "-d", help="Submit and return immediately"),
-    results: Path = typer.Option(Path("mesh-results"), help="Where to put downloaded outputs"),
+    results: Path = typer.Option(Path("lc-results"), help="Where to put downloaded outputs"),
 ):
     """Run a script or project on a free machine, stream its log, and download its outputs."""
-    mesh = client()
+    lc = client()
     try:
         root, files, spec, job_name = _spec_for(target, command or [], name=name, cpus=cpus, memory=memory,
                                                 timeout=timeout, requirements=requirements, setup=setup,
                                                 image=image, env=env, lang=lang, no_install=no_install)
-        sha = _upload(mesh, root, files, spec)
-        job = mesh.submit(spec.request(sha, job_name))
-    except (BundleError, MeshError) as exc:
+        sha = _upload(lc, root, files, spec)
+        job = lc.submit(spec.request(sha, job_name))
+    except (BundleError, LendError) as exc:
         raise fail(exc) from exc
     err.print(f"[green]submitted[/green] {job['job_id']} ({job['status']})")
     if job.get("waiting_reason"):
         err.print(f"[yellow]waiting:[/yellow] {job['waiting_reason']}")
     if detach:
-        err.print(f"follow with: mesh logs -f {job['job_id'][:8]}")
+        err.print(f"follow with: lc logs -f {job['job_id'][:8]}")
         return
     try:
-        job = mesh.wait(job["job_id"], on_log=_write_log,
+        job = lc.wait(job["job_id"], on_log=_write_log,
                         on_waiting=lambda reason: err.print(f"[yellow]waiting:[/yellow] {reason}"))
     except KeyboardInterrupt:
-        err.print(f"\n[yellow]Stopped watching. The job keeps running: mesh logs -f {job['job_id'][:8]} "
-                  f"or mesh cancel {job['job_id'][:8]}[/yellow]")
+        err.print(f"\n[yellow]Stopped watching. The job keeps running: lc logs -f {job['job_id'][:8]} "
+                  f"or lc cancel {job['job_id'][:8]}[/yellow]")
         raise typer.Exit(130) from None
-    except MeshError as exc:
+    except LendError as exc:
         raise fail(exc) from exc
     colour = "green" if job["status"] == "completed" else "red"
     err.print(f"\n[{colour}]{job['status']}[/{colour}] on {job.get('node_hostname') or '?'}"
               + (f": {job['error']}" if job.get("error") else ""))
     try:
-        if dest := _fetch_outputs(mesh, job, results):
+        if dest := _fetch_outputs(lc, job, results):
             err.print(f"outputs: {dest}")
-    except MeshError as exc:
+    except LendError as exc:
         err.print(f"[yellow]could not download outputs: {exc}[/yellow]")
     raise typer.Exit(0 if job["status"] == "completed" else 1)
 
@@ -242,13 +242,13 @@ def map_command(
     timeout: str = typer.Option(None), requirements: str = typer.Option(None), setup: str = typer.Option(None),
     image: str = typer.Option(None), lang: list[str] = LangOption, no_install: bool = NoInstallOption,
     env: list[str] = typer.Option([], "--env", "-e"),
-    results: Path = typer.Option(Path("mesh-results")),
+    results: Path = typer.Option(Path("lc-results")),
 ):
     """Run the same script once per input, spread across all free machines, and collect the results.
 
-    Each job reads its input from the JSON file at $MESH_INPUT and may write $MESH_OUTPUT_DIR/result.json.
+    Each job reads its input from the JSON file at $LEND_INPUT and may write $LEND_OUTPUT_DIR/result.json.
     """
-    mesh = client()
+    lc = client()
     try:
         items = _read_inputs(inputs)
         if not items:
@@ -256,12 +256,12 @@ def map_command(
         root, files, spec, job_name = _spec_for(target, command or [], name=name, cpus=cpus, memory=memory,
                                                 timeout=timeout, requirements=requirements, setup=setup,
                                                 image=image, env=env, lang=lang, no_install=no_install)
-        sha = _upload(mesh, root, files, spec)
+        sha = _upload(lc, root, files, spec)
         group = str(uuid.uuid4())
         base = spec.request(sha, job_name)
-        jobs = [mesh.submit({**base, "name": f"{base['name']}[{index}]", "input": item, "group_id": group,
+        jobs = [lc.submit({**base, "name": f"{base['name']}[{index}]", "input": item, "group_id": group,
                              "group_index": index}) for index, item in enumerate(items)]
-    except (BundleError, MeshError, OSError, json.JSONDecodeError) as exc:
+    except (BundleError, LendError, OSError, json.JSONDecodeError) as exc:
         raise fail(exc) from exc
     err.print(f"[green]submitted {len(jobs)} jobs[/green] (group {group[:8]})")
     try:
@@ -269,7 +269,7 @@ def map_command(
                       TextColumn("{task.fields[detail]}"), TimeElapsedColumn(), console=err) as progress:
             task = progress.add_task(job_name, total=len(jobs), detail="")
             while True:
-                current = mesh.jobs(group_id=group, limit=len(jobs))
+                current = lc.jobs(group_id=group, limit=len(jobs))
                 counts: dict[str, int] = {}
                 for job in current:
                     counts[job["status"]] = counts.get(job["status"], 0) + 1
@@ -292,11 +292,11 @@ def map_command(
                                       "exit_code": job.get("exit_code"), "node": job.get("node_hostname")}
             if job.get("output_sha256"):
                 try:
-                    mesh.download_output(job["job_id"], out_dir / str(index))
+                    lc.download_output(job["job_id"], out_dir / str(index))
                     result_file = out_dir / str(index) / "result.json"
                     if result_file.exists():
                         record["result"] = json.loads(result_file.read_text(encoding="utf-8"))
-                except (MeshError, json.JSONDecodeError) as exc:
+                except (LendError, json.JSONDecodeError) as exc:
                     record["download_error"] = str(exc)
             if "result" not in record:
                 record["stdout_tail"] = (job.get("result") or "")[-2000:]
@@ -313,10 +313,10 @@ def map_command(
 @app.command()
 def jobs(limit: int = typer.Option(30, help="How many recent jobs")):
     """List recent jobs."""
-    mesh = client()
+    lc = client()
     try:
-        rows = mesh.jobs(limit=limit)
-    except MeshError as exc:
+        rows = lc.jobs(limit=limit)
+    except LendError as exc:
         raise fail(exc) from exc
     table = Table("Job", "Name", "Status", "Node", "Tries", "CPU", "Mem GiB", "Submitted", "Exit / error / waiting")
     for job in rows:
@@ -331,32 +331,32 @@ def jobs(limit: int = typer.Option(30, help="How many recent jobs")):
 @app.command()
 def job(job_id: str):
     """Show one job (an 8-character prefix is enough)."""
-    mesh = client()
+    lc = client()
     try:
-        console.print_json(data=mesh.resolve_job(job_id))
-    except MeshError as exc:
+        console.print_json(data=lc.resolve_job(job_id))
+    except LendError as exc:
         raise fail(exc) from exc
 
 
 @app.command()
 def logs(job_id: str, follow: bool = typer.Option(False, "--follow", "-f", help="Keep streaming until it ends")):
     """Print a job's log."""
-    mesh = client()
+    lc = client()
     try:
-        found = mesh.resolve_job(job_id)
+        found = lc.resolve_job(job_id)
         if follow:
-            mesh.wait(found["job_id"], on_log=_write_log)
+            lc.wait(found["job_id"], on_log=_write_log)
             return
         offset = 0
         while True:
-            data, size, _status = mesh.logs(found["job_id"], offset)
+            data, size, _status = lc.logs(found["job_id"], offset)
             _write_log(data)
             offset += len(data)
             if not data or offset >= size:
                 break
     except KeyboardInterrupt:
         raise typer.Exit(130) from None
-    except MeshError as exc:
+    except LendError as exc:
         raise fail(exc) from exc
 
 
@@ -364,12 +364,12 @@ def logs(job_id: str, follow: bool = typer.Option(False, "--follow", "-f", help=
 def download(job_id: str, dest: Path = typer.Option(None, help="Destination folder"),
              checkpoint: bool = typer.Option(False, help="Download the latest checkpoint instead of outputs")):
     """Download a job's outputs (or its latest checkpoint)."""
-    mesh = client()
+    lc = client()
     try:
-        found = mesh.resolve_job(job_id)
-        target = dest or Path("mesh-results") / f"{found['name']}-{found['job_id'][:8]}"
-        files = (mesh.download_checkpoint if checkpoint else mesh.download_output)(found["job_id"], target)
-    except MeshError as exc:
+        found = lc.resolve_job(job_id)
+        target = dest or Path("lc-results") / f"{found['name']}-{found['job_id'][:8]}"
+        files = (lc.download_checkpoint if checkpoint else lc.download_output)(found["job_id"], target)
+    except LendError as exc:
         raise fail(exc) from exc
     console.print(f"{len(files)} files in {target}")
 
@@ -377,10 +377,10 @@ def download(job_id: str, dest: Path = typer.Option(None, help="Destination fold
 @app.command()
 def cancel(job_id: str):
     """Cancel a queued or running job."""
-    mesh = client()
+    lc = client()
     try:
-        found = mesh.cancel(mesh.resolve_job(job_id)["job_id"])
-    except MeshError as exc:
+        found = lc.cancel(lc.resolve_job(job_id)["job_id"])
+    except LendError as exc:
         raise fail(exc) from exc
     console.print(f"{found['job_id'][:8]} {found['status']}")
 
@@ -390,10 +390,10 @@ def cancel(job_id: str):
 @app.command()
 def status():
     """Show machines: approval, availability and capacity."""
-    mesh = client()
+    lc = client()
     try:
-        rows = mesh.nodes()
-    except MeshError as exc:
+        rows = lc.nodes()
+    except LendError as exc:
         raise fail(exc) from exc
     table = Table("Node", "Host", "Approval", "Status", "Sharing", "Runtime", "Cores", "RAM GiB", "CPU %")
     for node in rows:
@@ -411,11 +411,11 @@ def status():
 def approve(node_id: str, pairing_code: str = typer.Option(
         ..., prompt="Pairing code (ask the machine's owner to read it from their screen)")):
     """Approve a pending machine with the pairing code its owner reads to you."""
-    mesh = client()
+    lc = client()
     try:
-        node = mesh.resolve_node(node_id)
-        mesh.approve(node["node_id"], pairing_code)
-    except MeshError as exc:
+        node = lc.resolve_node(node_id)
+        lc.approve(node["node_id"], pairing_code)
+    except LendError as exc:
         raise fail(exc) from exc
     console.print(f"[green]approved {node['hostname']} ({node['node_id'][:8]})[/green]")
 
@@ -423,11 +423,11 @@ def approve(node_id: str, pairing_code: str = typer.Option(
 @app.command()
 def revoke(node_id: str):
     """Reject a pending machine or cut off an approved one immediately."""
-    mesh = client()
+    lc = client()
     try:
-        node = mesh.resolve_node(node_id)
-        mesh.revoke(node["node_id"])
-    except MeshError as exc:
+        node = lc.resolve_node(node_id)
+        lc.revoke(node["node_id"])
+    except LendError as exc:
         raise fail(exc) from exc
     console.print(f"[yellow]revoked {node['hostname']} ({node['node_id'][:8]})[/yellow]")
 
@@ -435,11 +435,11 @@ def revoke(node_id: str):
 @app.command()
 def remove(node_id: str):
     """Forget a machine entirely."""
-    mesh = client()
+    lc = client()
     try:
-        node = mesh.resolve_node(node_id)
-        mesh.remove(node["node_id"])
-    except MeshError as exc:
+        node = lc.resolve_node(node_id)
+        lc.remove(node["node_id"])
+    except LendError as exc:
         raise fail(exc) from exc
     console.print(f"removed {node['hostname']}")
 
@@ -447,10 +447,10 @@ def remove(node_id: str):
 @app.command()
 def audit(limit: int = typer.Option(50)):
     """Security log: enrollments, approvals, submissions, failed logins."""
-    mesh = client()
+    lc = client()
     try:
-        rows = mesh.audit(limit)
-    except MeshError as exc:
+        rows = lc.audit(limit)
+    except LendError as exc:
         raise fail(exc) from exc
     table = Table("When", "Actor", "Action", "Target", "Detail")
     for row in rows:
@@ -461,10 +461,10 @@ def audit(limit: int = typer.Option(50)):
 @app.command()
 def dashboard():
     """Live terminal dashboard: machines, jobs, logs, approvals."""
-    from .tui import MeshDashboard
+    from .tui import LendDashboard
 
-    mesh = client()
-    MeshDashboard(mesh).run()
+    lc = client()
+    LendDashboard(lc).run()
 
 
 if __name__ == "__main__":

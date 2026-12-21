@@ -30,11 +30,11 @@ non-commercial use). Everything else is free.
 ```
  friend's laptop                         your machine
 ┌────────────────────┐   WireGuard    ┌──────────────────────────────────────────┐
-│ mesh-agent         │───(Tailscale)─▶│ tailscale serve  https://you.tail.ts.net │
+│ lc-agent         │───(Tailscale)─▶│ tailscale serve  https://you.tail.ts.net │
 │  └ Docker/Podman   │  outbound only │      │ (HTTPS, real certificate)         │
 │     └ job (no net) │                │      ▼                                   │
 └────────────────────┘                │ coordinator on 127.0.0.1:8000            │
-                                      │ mesh CLI / mesh dashboard (admin)        │
+                                      │ lc CLI / lc dashboard (admin)        │
                                       └──────────────────────────────────────────┘
 ```
 
@@ -52,8 +52,8 @@ non-commercial use). Everything else is free.
 3. **Install uv**, then clone and set up:
 
    ```sh
-   git clone https://github.com/Kumayl-Lokhandwala/MeshCompute.git
-   cd MeshCompute
+   git clone https://github.com/Kumayl-Lokhandwala/LendCompute.git
+   cd LendCompute
    ./scripts/setup-coordinator.sh
    ```
 
@@ -61,7 +61,7 @@ non-commercial use). Everything else is free.
 
    The wizard:
    - generates a strong admin token and join token, and saves them to `.env` and
-     `~/.meshcompute/cli.env` (both readable only by you, and never committed: `.env` is git-ignored);
+     `~/.lendcompute/cli.env` (both readable only by you, and never committed: `.env` is git-ignored);
    - binds the coordinator to `127.0.0.1`;
    - runs `tailscale serve --bg http://127.0.0.1:8000` (it asks first);
    - prints your coordinator URL and join token.
@@ -99,12 +99,12 @@ non-commercial use). Everything else is free.
 ## Part 2: each friend
 
 1. Install **Tailscale**, sign in, and **accept the share invite**.
-2. Install **Docker** or **Podman**, and start it. Either works: MeshCompute uses whichever is running.
+2. Install **Docker** or **Podman**, and start it. Either works: LendCompute uses whichever is running.
 3. Install **uv**, then clone and set up:
 
    ```sh
-   git clone https://github.com/Kumayl-Lokhandwala/MeshCompute.git
-   cd MeshCompute
+   git clone https://github.com/Kumayl-Lokhandwala/LendCompute.git
+   cd LendCompute
    ./scripts/setup-worker.sh
    ```
 
@@ -116,12 +116,12 @@ non-commercial use). Everything else is free.
 
    | Question | Setting | Wizard suggests |
    |---|---|---|
-   | How many cores to share | `MESH_SHARE_CPU_CORES` | half |
-   | How much RAM to share | `MESH_SHARE_MEMORY_GB` | half |
-   | Idle minutes before sharing starts | `MESH_IDLE_SECONDS` | 5 minutes |
-   | Share only when plugged in (laptops) | `MESH_REQUIRE_AC_POWER` | yes |
-   | Longest job to accept | `MESH_MAX_JOB_HOURS` | 12 hours |
-   | Allow setup steps (installing packages, with network) | `MESH_ALLOW_SETUP` | **no** |
+   | How many cores to share | `LEND_SHARE_CPU_CORES` | half |
+   | How much RAM to share | `LEND_SHARE_MEMORY_GB` | half |
+   | Idle minutes before sharing starts | `LEND_IDLE_SECONDS` | 5 minutes |
+   | Share only when plugged in (laptops) | `LEND_REQUIRE_AC_POWER` | yes |
+   | Longest job to accept | `LEND_MAX_JOB_HOURS` | 12 hours |
+   | Allow setup steps (installing packages, with network) | `LEND_ALLOW_SETUP` | **no** |
 
    Language images (Python, Node.js, Go, Rust, Java, C/C++) are built the first time a job needs one. To
    build some now, run `./scripts/setup-worker.sh --prebuild python,node`.
@@ -139,29 +139,29 @@ non-commercial use). Everything else is free.
 ## Part 3: approve each machine
 
 ```sh
-uv run mesh dashboard
+uv run lc dashboard
 ```
 
 On the **Machines** tab, select the pending machine, press `a`, and type the pairing code your friend
-reads to you. Or from the command line: `uv run mesh approve <node-id-prefix> --pairing-code 4F5F-C331`.
+reads to you. Or from the command line: `uv run lc approve <node-id-prefix> --pairing-code 4F5F-C331`.
 
 Approve only if the code matches what your friend reads to you. That proves the machine in your list is
 theirs and not someone who got hold of the join token. The code is checked on the coordinator and is never
 shown in the dashboard. After 5 wrong codes the machine is revoked.
 
-When everyone has joined, **close enrollment**: delete `MESH_JOIN_TOKEN` from `.env` and restart the
-coordinator. Run `uv run mesh setup coordinator --rotate-join-token` when you want to invite more people.
+When everyone has joined, **close enrollment**: delete `LEND_JOIN_TOKEN` from `.env` and restart the
+coordinator. Run `uv run lc setup coordinator --rotate-join-token` when you want to invite more people.
 
 ## Check that it works
 
 ```sh
-uv run mesh doctor                            # on any machine: runtime, image, Tailscale, coordinator, credentials
-uv run mesh status                            # admin: machines, approval, availability, capacity
-uv run mesh run examples/hello/hello.py       # admin: a 5-second job
-uv run mesh run examples/ten-minute           # admin: a 10-minute, 6-core job with checkpoints
+uv run lc doctor                            # on any machine: runtime, image, Tailscale, coordinator, credentials
+uv run lc status                            # admin: machines, approval, availability, capacity
+uv run lc run examples/hello/hello.py       # admin: a 5-second job
+uv run lc run examples/ten-minute           # admin: a 10-minute, 6-core job with checkpoints
 ```
 
-On a worker, `uv run --env-file .env mesh-agent status` shows what the agent sees: runtime, image, the
+On a worker, `uv run --env-file .env lc-agent status` shows what the agent sees: runtime, image, the
 languages it offers, idle time, and whether it would accept a job right now.
 
 ## Day to day: start, stop, pause
@@ -173,8 +173,8 @@ languages it offers, idle time, and whether it would accept a job right now.
 | Start lending | `./scripts/start-worker.sh` | `scripts\start-worker.ps1` |
 | Stop lending (jobs hand back first) | `./scripts/stop-worker.sh` | `scripts\stop-worker.ps1` |
 | Stop lending right now | `./scripts/stop-worker.sh --force` | `scripts\stop-worker.ps1 -Force` |
-| Pause, without stopping the worker | `uv run mesh-agent pause` | same |
-| Resume | `uv run mesh-agent resume` | same |
+| Pause, without stopping the worker | `uv run lc-agent pause` | same |
+| Resume | `uv run lc-agent resume` | same |
 
 On Windows, run the `.ps1` scripts as `powershell -ExecutionPolicy Bypass -File scripts\<name>.ps1`.
 
@@ -197,20 +197,42 @@ older version keep working, but may offer fewer features. For example, a worker 
 language images offers no languages, so the coordinator only sends it jobs that need none, and the job's
 waiting reason says to update.
 
+### Upgrading from MeshCompute
+
+The project was renamed from MeshCompute to LendCompute: the commands are now `lc` and `lc-agent`, settings
+start with `LEND_`, and job files are `lc.toml` and `.lcignore`. **Existing setups keep working without
+changes:**
+
+| Before the rename | Now | Still works? |
+|---|---|---|
+| `mesh …`, `mesh-agent …` | `lc …`, `lc-agent …` | Use the new commands (the scripts already do) |
+| `MESH_…` settings in `.env` | `LEND_…` | Yes. Re-running a setup wizard rewrites them as `LEND_…` |
+| `~/.meshcompute/` | `~/.lendcompute/` | Yes, used until `~/.lendcompute` exists |
+| `meshcompute.db`, `mesh-data/` | `lendcompute.db`, `lc-data/` | Yes, used until the new ones exist |
+| `mesh.toml`, `.meshignore`, `mesh-results/` | `lc.toml`, `.lcignore`, `lc-results/` | Yes (`lc.toml` wins if both exist) |
+| `$MESH_OUTPUT_DIR` and other job variables | `$LEND_OUTPUT_DIR`, … | Yes, jobs see both names |
+| `from mesh_cli import Mesh` | `from lc_cli import LendCompute` | No: update the import |
+| `meshcompute/runner…` images | `lendcompute/runner…` | No: run `./scripts/setup-worker.sh` once to build the new base image |
+
+Friends: run `./scripts/stop-worker.sh` *before* `git pull`, then `./scripts/setup-worker.sh` and
+`./scripts/start-worker.sh`. To move to the new folder names, stop the worker or coordinator first, then
+rename `~/.meshcompute` to `~/.lendcompute` (and, for the admin, `meshcompute.db` to `lendcompute.db` and
+`mesh-data` to `lc-data`).
+
 ## Uninstalling
 
 On a worker:
 
 ```sh
 ./scripts/stop-worker.sh
-rm -rf ~/.meshcompute                          # credentials, caches, environments
-docker rmi $(docker images 'meshcompute/*' -q)   # or: podman rmi ...
+rm -rf ~/.lendcompute                          # credentials, caches, environments
+docker rmi $(docker images 'lendcompute/*' -q)   # or: podman rmi ...
 ```
 
-Then ask the admin to run `uv run mesh remove <machine>`.
+Then ask the admin to run `uv run lc remove <machine>`.
 
 On the admin's machine: stop the coordinator, run `tailscale serve off`, and delete the repository
-folder (it holds `.env`, `meshcompute.db` and `mesh-data/`) and `~/.meshcompute/cli.env`.
+folder (it holds `.env`, `lendcompute.db` and `lc-data/`) and `~/.lendcompute/cli.env`.
 
 ## Platform notes
 
@@ -220,11 +242,11 @@ running, the setup offers to start it (`podman machine start`).
 
 **Windows.** Docker Desktop and Podman both need WSL 2. Projects with heavy installs, such as PyTorch
 with thousands of files, are slow through Docker Desktop's Windows file sharing. For those machines, run
-the worker inside WSL (clone the repo in the Linux filesystem, e.g. `~/MeshCompute`, and run the `.sh`
-scripts there), or raise `MESH_SETUP_TIMEOUT_MINUTES`.
+the worker inside WSL (clone the repo in the Linux filesystem, e.g. `~/LendCompute`, and run the `.sh`
+scripts there), or raise `LEND_SETUP_TIMEOUT_MINUTES`.
 
 **Linux.** Rootless Podman or Docker both work. Idle detection needs X11 and `xprintidle`. On servers or
-Wayland, set `MESH_IDLE_SECONDS=0` (share whenever the other rules allow). For `tailscale serve` without
+Wayland, set `LEND_IDLE_SECONDS=0` (share whenever the other rules allow). For `tailscale serve` without
 sudo, run `sudo tailscale set --operator=$USER` once.
 
 **Architectures.** Workers build their images locally, so x86_64 and arm64 (Apple Silicon, Raspberry Pi

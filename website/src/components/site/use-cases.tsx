@@ -12,7 +12,7 @@ const cases = [
     title: "Train small models on someone else's CPU",
     body: "Character-level GPTs, classic ML, fine-tuning small checkpoints. Packages install once per machine in a cached setup step, and checkpoints carry a run across owners coming and going.",
     points: ["CPU-only PyTorch installed once, then reused", "Checkpoints every N steps and on interruption", "Model, samples and metrics downloaded to you"],
-    file: "mesh.toml",
+    file: "lc.toml",
     shell: false,
     code: `name = "tiny-llm"
 command = ["python", "train.py", "--steps", "2000"]
@@ -28,36 +28,36 @@ setup = ["python", "prepare.py"]`,
     icon: SlidersHorizontal,
     label: "Hyperparameter sweeps",
     title: "Try fifty configs at once instead of one at a time",
-    body: "Put one config per line and MeshCompute packs the jobs onto every free machine, whatever the sweep is written in. Results come back in input order as JSON lines.",
+    body: "Put one config per line and LendCompute packs the jobs onto every free machine, whatever the sweep is written in. Results come back in input order as JSON lines.",
     points: ["One job per input line", "Spread across all idle machines", "results.jsonl in input order"],
     file: "terminal",
     shell: true,
     code: `# grid.jsonl: {"lr": 0.1, "depth": 4} … one config per line
-mesh map ./tuner --inputs grid.jsonl --cpus 2 -- cargo run --release`,
+lc map ./tuner --inputs grid.jsonl --cpus 2 -- cargo run --release`,
   },
   {
     id: "batch",
     icon: Layers,
     label: "Batch processing",
     title: "Chew through a pile of files in parallel",
-    body: "Ship the project with its data, give every job a shard, and collect the outputs. Anything a job writes to $MESH_OUTPUT_DIR comes home.",
-    points: ["Bundles up to 512 MiB, deduplicated", "Each job reads its shard from $MESH_INPUT", "Outputs downloaded automatically"],
+    body: "Ship the project with its data, give every job a shard, and collect the outputs. Anything a job writes to $LEND_OUTPUT_DIR comes home.",
+    points: ["Bundles up to 512 MiB, deduplicated", "Each job reads its shard from $LEND_INPUT", "Outputs downloaded automatically"],
     file: "terminal",
     shell: true,
     code: `# files.txt: one file name per line
-mesh map ./thumbnails --inputs files.txt -- node resize.js`,
+lc map ./thumbnails --inputs files.txt -- node resize.js`,
   },
   {
     id: "simulations",
     icon: Dices,
     label: "Simulations",
     title: "Monte Carlo, agent-based models, solvers",
-    body: "CPU-heavy, embarrassingly parallel work is the sweet spot. Each job uses every core it's granted through $MESH_CPUS.",
+    body: "CPU-heavy, embarrassingly parallel work is the sweet spot. Each job uses every core it's granted through $LEND_CPUS.",
     points: ["OpenMP thread counts set for you", "Fixed time or fixed work", "Resumes from checkpoints if interrupted"],
     file: "terminal",
     shell: true,
-    code: `mesh run ./nbody -- make run      # C++, compiled on the worker
-mesh run examples/ten-minute      # Python, 10 minutes on 6 cores
+    code: `lc run ./nbody -- make run      # C++, compiled on the worker
+lc run examples/ten-minute      # Python, 10 minutes on 6 cores
 # done: pi ≈ 3.14159436 from 7,027,200,000 samples`,
   },
   {
@@ -69,10 +69,10 @@ mesh run examples/ten-minute      # Python, 10 minutes on 6 cores
     points: ["Python 3.12 · Node.js · Go · Rust · Java 21", "gcc, g++ and make for C and C++", "Owners choose what their machine builds"],
     file: "terminal",
     shell: true,
-    code: `mesh run ./sim -- make run
-mesh run ./engine -- cargo run --release
-mesh run ./service -- go test ./...
-mesh run ./bench -- node bench.js`,
+    code: `lc run ./sim -- make run
+lc run ./engine -- cargo run --release
+lc run ./service -- go test ./...
+lc run ./bench -- node bench.js`,
   },
 ];
 
@@ -82,7 +82,7 @@ export function UseCases() {
       <div className="mx-auto max-w-6xl px-6">
         <SectionHeading
           eyebrow="Use cases"
-          title="What people send to the mesh"
+          title="What people send to LendCompute"
           description="If it runs on a CPU and finishes in hours, not weeks, it's a good fit."
         />
         <Tabs defaultValue="training" className="mt-14 gap-8">

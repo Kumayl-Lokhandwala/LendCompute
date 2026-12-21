@@ -1,2 +1,2 @@
 Set-Location (Join-Path $PSScriptRoot "..")
-uv run --env-file .env mesh-agent run
+uv run --env-file .env lc-agent run

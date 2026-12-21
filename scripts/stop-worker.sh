@@ -3,4 +3,4 @@
 # to the coordinator, which moves them to another machine. Add --force to end the worker at once.
 set -e
 cd "$(dirname "$0")/.."
-exec uv run --env-file .env mesh-agent stop "$@"
+exec uv run --env-file .env lc-agent stop "$@"

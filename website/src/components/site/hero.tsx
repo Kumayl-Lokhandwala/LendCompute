@@ -44,7 +44,7 @@ export function Hero() {
           Your friends&apos; idle laptops are your <span className="text-gradient">compute cluster</span>.
         </h1>
         <p className="mt-6 max-w-2xl text-lg leading-relaxed text-pretty text-muted-foreground sm:text-xl">
-          MeshCompute sends your scripts, parameter sweeps and training runs to laptops your friends aren&apos;t
+          LendCompute sends your scripts, parameter sweeps and training runs to laptops your friends aren&apos;t
           using: privately over Tailscale, sandboxed in Docker or Podman, and handed back the moment they return.
         </p>
 

@@ -1,6 +1,6 @@
 """Estimate pi by Monte Carlo on every granted core for a fixed amount of time.
 
-Shows how a MeshCompute job uses $MESH_CPUS, reports progress, checkpoints so it can resume on another
+Shows how a LendCompute job uses $LEND_CPUS, reports progress, checkpoints so it can resume on another
 machine if the owner comes back, and returns a result. Uses only the Python standard library.
 """
 
@@ -32,9 +32,9 @@ def main() -> None:
     parser.add_argument("--minutes", type=float, default=10)
     args = parser.parse_args()
 
-    cpus = int(os.environ.get("MESH_CPUS", os.cpu_count() or 1))
-    output = Path(os.environ.get("MESH_OUTPUT_DIR", "output"))
-    checkpoint = Path(os.environ.get("MESH_CHECKPOINT_DIR", "checkpoint")) / "state.json"
+    cpus = int(os.environ.get("LEND_CPUS", os.cpu_count() or 1))
+    output = Path(os.environ.get("LEND_OUTPUT_DIR", "output"))
+    checkpoint = Path(os.environ.get("LEND_CHECKPOINT_DIR", "checkpoint")) / "state.json"
     output.mkdir(parents=True, exist_ok=True)
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
 

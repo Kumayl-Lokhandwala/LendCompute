@@ -1,4 +1,4 @@
-"""Project bundles: a deterministic tar.gz of the files a job needs, plus the job spec (mesh.toml)."""
+"""Project bundles: a deterministic tar.gz of the files a job needs, plus the job spec (lc.toml)."""
 from __future__ import annotations
 
 import fnmatch
@@ -12,13 +12,14 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from mesh_agent import dependencies
-from mesh_agent.languages import LanguageError, detect, normalize
+from lc_agent import dependencies
+from lc_agent.languages import LanguageError, detect, normalize
+from lc_agent.legacy import prefer_new
 
 MAX_BUNDLE_BYTES = 512 * 1024**2
 DEFAULT_EXCLUDES = [
     ".git", ".hg", ".svn", ".venv", "venv", "__pycache__", "*.pyc", "node_modules", ".mypy_cache",
-    ".pytest_cache", ".ruff_cache", ".ipynb_checkpoints", ".DS_Store", "mesh-results", "mesh-data", "*.db",
+    ".pytest_cache", ".ruff_cache", ".ipynb_checkpoints", ".DS_Store", "lc-results", "lc-data", "mesh-results", "mesh-data", "*.db",
     # Never ship secrets to other people's machines.
     ".env", ".env.*", "*.pem", "*.key", ".ssh", ".aws", ".netrc", "node.json", "cli.env",
 ]
@@ -74,18 +75,18 @@ class JobSpec:
 
     @classmethod
     def load(cls, root: Path) -> JobSpec:
-        path = root / "mesh.toml"
+        path = prefer_new(root / "lc.toml", root / "mesh.toml")  # mesh.toml: before the rename
         if not path.exists():
             return cls()
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
         except tomllib.TOMLDecodeError as exc:
-            raise BundleError(f"mesh.toml: {exc}") from exc
+            raise BundleError(f"lc.toml: {exc}") from exc
         data = data.get("job", data)
         known = {key: data[key] for key in cls.__dataclass_fields__ if key in data}
         for key in ("command", "setup"):
             if isinstance(known.get(key), str):
-                raise BundleError(f"mesh.toml: {key} must be a list, e.g. [\"python\", \"train.py\"]")
+                raise BundleError(f"lc.toml: {key} must be a list, e.g. [\"python\", \"train.py\"]")
         return cls(**known)
 
     def resolve_install(self, root: Path, files: list[Path]) -> bool:
@@ -130,7 +131,7 @@ class JobSpec:
 
     def request(self, bundle_sha256: str, name: str) -> dict:
         if not self.command:
-            raise BundleError("no command: give one after `--` or set `command` in mesh.toml")
+            raise BundleError("no command: give one after `--` or set `command` in lc.toml")
         if self.languages is None or isinstance(self.languages, str):
             self.resolve_languages(Path("."), [])
         return {
@@ -146,10 +147,10 @@ class JobSpec:
 
 def _ignore_patterns(root: Path, extra: list[str]) -> list[str]:
     patterns = DEFAULT_EXCLUDES + list(extra)
-    ignore_file = root / ".meshignore"
-    if ignore_file.exists():
-        patterns += [line.strip() for line in ignore_file.read_text(encoding="utf-8").splitlines()
-                     if line.strip() and not line.startswith("#")]
+    for ignore_file in (root / ".lcignore", root / ".meshignore"):  # .meshignore: before the rename
+        if ignore_file.exists():
+            patterns += [line.strip() for line in ignore_file.read_text(encoding="utf-8").splitlines()
+                         if line.strip() and not line.startswith("#")]
     return patterns
 
 
@@ -218,7 +219,7 @@ def build_bundle(root: Path, files: list[Path], extra: dict[str, bytes] | None =
                 content, executable = source, False
             total += len(content)
             if total > max_bytes * 4:
-                raise BundleError("project is too large; add a .meshignore or use exclude in mesh.toml")
+                raise BundleError("project is too large; add a .lcignore or use exclude in lc.toml")
             info = tarfile.TarInfo(name)
             info.size, info.mtime, info.mode = len(content), 0, 0o755 if executable else 0o644
             tar.addfile(info, io.BytesIO(content))

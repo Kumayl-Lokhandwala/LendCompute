@@ -1,4 +1,4 @@
-# Setting up MeshCompute with Tailscale
+# Setting up LendCompute with Tailscale
 
 This guide has moved to **[SETUP.md](SETUP.md)**, which covers the complete setup: the admin's
 coordinator with Tailscale, each friend's worker, approving machines, and starting and stopping.

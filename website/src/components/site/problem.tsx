@@ -45,7 +45,7 @@ export function Problem() {
           ))}
         </div>
         <p className="mx-auto mt-14 max-w-3xl text-center text-xl leading-relaxed tracking-tight text-balance sm:text-2xl">
-          MeshCompute turns a few trusted friends into a <span className="text-gradient font-semibold">private compute pool</span>
+          LendCompute turns a few trusted friends into a <span className="text-gradient font-semibold">private compute pool</span>
           : no open ports, no SSH, and every machine&apos;s owner stays in charge.
         </p>
       </div>

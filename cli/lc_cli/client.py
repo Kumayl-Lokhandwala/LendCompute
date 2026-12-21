@@ -17,7 +17,7 @@ from .config import insecure_url_reason, load_settings
 FINISHED = ("completed", "failed", "cancelled")
 
 
-class MeshError(Exception):
+class LendError(Exception):
     pass
 
 
@@ -29,18 +29,18 @@ def safe_extract(archive: Path, dest: Path) -> list[str]:
             members = [member for member in tar if member.isfile() or member.isdir()]
             tar.extractall(dest, members=members, filter="data")
     except tarfile.TarError as exc:
-        raise MeshError(f"refusing unsafe or corrupt archive from the worker: {exc}") from exc
+        raise LendError(f"refusing unsafe or corrupt archive from the worker: {exc}") from exc
     return [member.name for member in members if member.isfile()]
 
 
-class MeshClient:
+class LendClient:
     def __init__(self, url: str | None = None, token: str | None = None, timeout: float = 30):
         settings = load_settings(url, token)
         if not settings.token:
-            raise MeshError("No admin token. Run `mesh setup coordinator` on the coordinator machine, "
-                            "or set MESH_API_TOKEN and MESH_COORDINATOR_URL.")
+            raise LendError("No admin token. Run `lc setup coordinator` on the coordinator machine, "
+                            "or set LEND_API_TOKEN and LEND_COORDINATOR_URL.")
         if reason := insecure_url_reason(settings.url):
-            raise MeshError(reason)
+            raise LendError(reason)
         self.url = settings.url
         self.http = httpx.Client(base_url=self.url, timeout=httpx.Timeout(timeout, write=600, read=600),
                                  headers={"Authorization": f"Bearer {settings.token}"})
@@ -59,13 +59,13 @@ class MeshClient:
         try:
             response = self.http.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
-            raise MeshError(f"cannot reach the coordinator at {self.url}: {exc}") from exc
+            raise LendError(f"cannot reach the coordinator at {self.url}: {exc}") from exc
         if response.status_code >= 400:
             try:
                 detail = response.json().get("detail", response.text)
             except ValueError:
                 detail = response.text
-            raise MeshError(f"{response.status_code}: {detail}")
+            raise LendError(f"{response.status_code}: {detail}")
         return response
 
     def get(self, path: str, **kwargs: Any) -> Any:
@@ -82,7 +82,7 @@ class MeshClient:
     def resolve_node(self, prefix: str) -> dict:
         matches = [node for node in self.nodes() if node["node_id"].startswith(prefix)]
         if len(matches) != 1:
-            raise MeshError(f"{'no' if not matches else 'more than one'} node matches {prefix!r}")
+            raise LendError(f"{'no' if not matches else 'more than one'} node matches {prefix!r}")
         return matches[0]
 
     def approve(self, node_id: str, pairing_code: str) -> dict:
@@ -110,7 +110,7 @@ class MeshClient:
             return self.job(prefix)
         matches = [job for job in self.jobs(limit=5000) if job["job_id"].startswith(prefix)]
         if len(matches) != 1:
-            raise MeshError(f"{'no' if not matches else 'more than one'} job matches {prefix!r}")
+            raise LendError(f"{'no' if not matches else 'more than one'} job matches {prefix!r}")
         return matches[0]
 
     def cancel(self, job_id: str) -> dict:
@@ -125,7 +125,7 @@ class MeshClient:
         if head.status_code == 200:
             return False
         if head.status_code == 401:
-            raise MeshError("401: invalid admin token")
+            raise LendError("401: invalid admin token")
         self.request("PUT", f"/api/v1/bundles/{bundle.sha256}", content=bundle.data,
                      headers={"Content-Type": "application/gzip"})
         return True
@@ -142,13 +142,13 @@ class MeshClient:
         try:
             with self.http.stream("GET", path) as response:
                 if response.status_code == 404:
-                    raise MeshError("not available")
+                    raise LendError("not available")
                 response.raise_for_status()
                 with dest.open("wb") as handle:
                     for chunk in response.iter_bytes(1024 * 1024):
                         handle.write(chunk)
         except httpx.HTTPError as exc:
-            raise MeshError(f"download failed: {exc}") from exc
+            raise LendError(f"download failed: {exc}") from exc
 
     def download_output(self, job_id: str, dest: Path) -> list[str]:
         """Download and unpack a job's output directory into dest. Returns the file names."""

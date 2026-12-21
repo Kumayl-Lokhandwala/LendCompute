@@ -37,7 +37,7 @@ export function Navbar() {
           (scrolled || open) && "border-border bg-background/80 shadow-[0_8px_30px_var(--shadow)]",
         )}
       >
-        <a href="#top" aria-label="MeshCompute home" onClick={() => setOpen(false)}>
+        <a href="#top" aria-label="LendCompute home" onClick={() => setOpen(false)}>
           <Logo />
         </a>
         <div className="hidden items-center gap-1 md:flex">

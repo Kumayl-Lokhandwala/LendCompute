@@ -1,6 +1,6 @@
-# MeshCompute documentation
+# LendCompute documentation
 
-MeshCompute lets a few trusted friends lend their idle laptops' CPUs. One person, the **admin**, runs a
+LendCompute lets a few trusted friends lend their idle laptops' CPUs. One person, the **admin**, runs a
 small **coordinator** and sends jobs in any language. Each friend runs a **worker** that takes jobs only
 while they're away, runs them in a locked-down container with no network, and hands them back the moment
 they return. Everything travels over a private, encrypted Tailscale network, with no open ports.
@@ -10,7 +10,7 @@ they return. Everything travels over a private, encrypted Tailscale network, wit
 | I want to… | Read |
 |---|---|
 | Set it up (admin or friend) | [SETUP.md](SETUP.md) |
-| Send jobs: `mesh run`, `mesh map`, the Python SDK, the dashboard | [USAGE.md](USAGE.md) |
+| Send jobs: `lc run`, `lc map`, the Python SDK, the dashboard | [USAGE.md](USAGE.md) |
 | See what it's good for, with copyable patterns | [USE_CASES.md](USE_CASES.md) |
 | Fix a problem | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
 
@@ -21,7 +21,7 @@ they return. Everything travels over a private, encrypted Tailscale network, wit
 | [ARCHITECTURE.md](ARCHITECTURE.md) | Components, data, scheduling, leases, job and machine states, API, the worker's sandbox, images, dependencies, design decisions |
 | [FLOWS.md](FLOWS.md) | Sequence diagrams: joining and approval, a job end to end, preemption and resume, lost laptops, first-use image builds, stopping |
 | [SECURITY.md](SECURITY.md) | Trust model, every layer of protection, known limits, a hardening checklist, what to do if a token leaks |
-| [CONFIGURATION.md](CONFIGURATION.md) | Every setting for workers, the coordinator and the CLI; `mesh.toml`; variables inside a job |
+| [CONFIGURATION.md](CONFIGURATION.md) | Every setting for workers, the coordinator and the CLI; `lc.toml`; variables inside a job |
 | [REMOTE_ACCESS_PLAN.md](REMOTE_ACCESS_PLAN.md) | The original threat analysis, connection options considered, and the security roadmap |
 
 ## In 60 seconds
@@ -35,13 +35,13 @@ they return. Everything travels over a private, encrypted Tailscale network, wit
 ./scripts/setup-worker.sh && ./scripts/start-worker.sh     # reads out a pairing code
 
 # Admin
-uv run mesh dashboard                                      # approve each machine with its code
-uv run mesh run examples/hello/hello.py                    # send a job
+uv run lc dashboard                                      # approve each machine with its code
+uv run lc run examples/hello/hello.py                    # send a job
 ```
 
 ```mermaid
 flowchart LR
-    you["You: mesh run / map / SDK"] --> coord["Coordinator<br/>(your machine)"]
+    you["You: lc run / map / SDK"] --> coord["Coordinator<br/>(your machine)"]
     w1["Friend's laptop<br/>worker"] -- "pulls jobs<br/>(outbound only)" --> coord
     w2["Friend's laptop<br/>worker"] -- "pulls jobs" --> coord
     coord -. "logs, outputs, checkpoints" .-> you
@@ -53,7 +53,7 @@ flowchart LR
 |---|---|
 | Admin | The person who runs the coordinator and sends jobs |
 | Coordinator | The server on the admin's machine that queues jobs and tracks machines |
-| Worker, agent, machine, node | A friend's computer running `mesh-agent`, lending compute |
+| Worker, agent, machine, node | A friend's computer running `lc-agent`, lending compute |
 | Owner | The person a worker machine belongs to |
 | Job | One command run in a container on one worker, with a time limit, cores and memory |
 | Bundle | The project files uploaded for a job |

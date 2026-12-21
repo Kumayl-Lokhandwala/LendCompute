@@ -14,7 +14,7 @@ type Os = "unix" | "windows";
 const script = (os: Os, name: string) =>
   os === "unix" ? `./scripts/${name}.sh` : `powershell -ExecutionPolicy Bypass -File scripts\\${name}.ps1`;
 
-const clone = `git clone ${site.github}.git\ncd MeshCompute`;
+const clone = `git clone ${site.github}.git\ncd LendCompute`;
 
 function Step({ n, title, children }: { n: number; title: string; children: React.ReactNode }) {
   return (
@@ -122,10 +122,10 @@ export function GetStarted() {
                   Share your machine from the Tailscale admin console and send each friend the URL and join token privately.
                   When their worker shows a pairing code, approve it:
                 </p>
-                <CodeBlock code={"uv run mesh dashboard\n# select the machine, press a, type their pairing code"} />
+                <CodeBlock code={"uv run lc dashboard\n# select the machine, press a, type their pairing code"} />
               </Step>
               <Step n={5} title="Send your first job">
-                <CodeBlock code={"uv run mesh run examples/hello/hello.py\nuv run mesh run ./your-project -- node app.js"} />
+                <CodeBlock code={"uv run lc run examples/hello/hello.py\nuv run lc run ./your-project -- node app.js"} />
               </Step>
             </ol>
           </TabsContent>
@@ -158,7 +158,7 @@ export function GetStarted() {
                 </p>
               </Step>
               <Step n={4} title="Take your laptop back any time">
-                <CodeBlock code={`uv run mesh-agent pause\nuv run mesh-agent resume\n${script(os, "stop-worker")}`} />
+                <CodeBlock code={`uv run lc-agent pause\nuv run lc-agent resume\n${script(os, "stop-worker")}`} />
                 <p className="text-sm text-muted-foreground">
                   Or just use it: running jobs checkpoint and move elsewhere. Stopping the worker hands them back the same way.
                 </p>

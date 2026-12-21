@@ -1,4 +1,4 @@
-"""`mesh setup coordinator`, `mesh setup worker` and `mesh doctor`: get from `git clone` to running."""
+"""`lc setup coordinator`, `lc setup worker` and `lc doctor`: get from `git clone` to running."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import psutil
 import typer
-from mesh_agent.languages import (
+from lc_agent.languages import (
     LanguageError,
     base_dockerfile,
     build_command,
@@ -21,9 +21,9 @@ from mesh_agent.languages import (
     image_for,
     normalize,
 )
-from mesh_agent.main import credentials_path, insecure_url_reason
-from mesh_agent.policy import DEFAULT_IMAGE
-from mesh_agent.runtime import Runtime, detect_runtime
+from lc_agent.main import credentials_path, insecure_url_reason
+from lc_agent.policy import DEFAULT_IMAGE
+from lc_agent.runtime import Runtime, detect_runtime
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -77,16 +77,16 @@ def coordinator(
     serve: bool = typer.Option(None, "--serve/--no-serve", help="Publish with `tailscale serve` (asks if unset)"),
 ):
     """Prepare this machine to run the coordinator and publish it to your tailnet over HTTPS."""
-    console.rule("MeshCompute coordinator setup")
+    console.rule("LendCompute coordinator setup")
     current = read_env_file(ENV_FILE)
-    admin = current.get("MESH_API_TOKEN") if _token_ok(current.get("MESH_API_TOKEN")) else secrets.token_urlsafe(32)
-    join = current.get("MESH_JOIN_TOKEN")
+    admin = current.get("LEND_API_TOKEN") if _token_ok(current.get("LEND_API_TOKEN")) else secrets.token_urlsafe(32)
+    join = current.get("LEND_JOIN_TOKEN")
     if rotate_join_token or not _token_ok(join):
         join = secrets.token_urlsafe(32)
-    write_env_file(ENV_FILE, {"MESH_API_TOKEN": admin, "MESH_JOIN_TOKEN": join, "MESH_BIND": "127.0.0.1",
-                              "MESH_PORT": str(port)}, header="MeshCompute settings for this machine. Keep private.")
-    write_env_file(config_path(), {"MESH_COORDINATOR_URL": f"http://127.0.0.1:{port}", "MESH_API_TOKEN": admin},
-                   header="MeshCompute CLI settings (admin). Keep private.")
+    write_env_file(ENV_FILE, {"LEND_API_TOKEN": admin, "LEND_JOIN_TOKEN": join, "LEND_BIND": "127.0.0.1",
+                              "LEND_PORT": str(port)}, header="LendCompute settings for this machine. Keep private.")
+    write_env_file(config_path(), {"LEND_COORDINATOR_URL": f"http://127.0.0.1:{port}", "LEND_API_TOKEN": admin},
+                   header="LendCompute CLI settings (admin). Keep private.")
     console.print(f"[green]✓[/green] tokens saved to {ENV_FILE} and {config_path()} (owner-only permissions)")
 
     public_url = None
@@ -124,10 +124,10 @@ def coordinator(
         "[bold]3. Send each friend privately[/bold] (not in the repo, not in a public channel):\n"
         f"   Coordinator URL: {public_url or 'https://<this-machine>.<tailnet>.ts.net'}\n"
         f"   Join token:      {join}\n\n"
-        "[bold]4. They run[/bold]: git clone <repo> && cd <repo> && uv run mesh setup worker\n\n"
+        "[bold]4. They run[/bold]: git clone <repo> && cd <repo> && uv run lc setup worker\n\n"
         "[bold]5. Approve each machine[/bold] after they read you its pairing code:\n"
-        "   uv run mesh dashboard   (select the machine, press a)\n\n"
-        "[bold]6. When everyone has joined[/bold], close enrollment: delete MESH_JOIN_TOKEN from .env and restart.",
+        "   uv run lc dashboard   (select the machine, press a)\n\n"
+        "[bold]6. When everyone has joined[/bold], close enrollment: delete LEND_JOIN_TOKEN from .env and restart.",
         title="Next steps"))
 
 
@@ -196,10 +196,10 @@ def worker(
     prebuild: str = typer.Option("", help="Language images to build now instead of on first use, e.g. python,node"),
 ):
     """Prepare this machine to lend idle compute: container runtime, runner image, coordinator, policy."""
-    console.rule("MeshCompute worker setup")
+    console.rule("LendCompute worker setup")
     current = read_env_file(ENV_FILE)
     runtime = _ensure_runtime()
-    image = current.get("MESH_RUNNER_IMAGE", DEFAULT_IMAGE)
+    image = current.get("LEND_RUNNER_IMAGE", DEFAULT_IMAGE)
     _build_image(runtime, image, rebuild)
     try:
         languages = normalize(prebuild)
@@ -219,7 +219,7 @@ def worker(
     else:
         console.print(f"[green]✓[/green] Tailscale connected as {status['dns_name']}")
 
-    default_url = url or current.get("MESH_COORDINATOR_URL", "")
+    default_url = url or current.get("LEND_COORDINATOR_URL", "")
     while True:
         chosen = (default_url if yes and default_url else
                   typer.prompt("Coordinator URL", default=default_url or None)).strip().rstrip("/")
@@ -232,22 +232,22 @@ def worker(
             raise typer.Exit(1)
         default_url = chosen
 
-    updates = {"MESH_COORDINATOR_URL": chosen, "MESH_CONTAINER_RUNTIME": runtime.name}
+    updates = {"LEND_COORDINATOR_URL": chosen, "LEND_CONTAINER_RUNTIME": runtime.name}
     if credentials_path().exists():
         console.print(f"[green]✓[/green] already enrolled ({credentials_path()}); no join token needed")
-    elif current.get("MESH_API_TOKEN") and current.get("MESH_JOIN_TOKEN"):
+    elif current.get("LEND_API_TOKEN") and current.get("LEND_JOIN_TOKEN"):
         # This machine is also the coordinator: its agent enrolls with the coordinator's own join token,
         # and we must not overwrite that token with another value.
-        if join_token and join_token != current["MESH_JOIN_TOKEN"]:
+        if join_token and join_token != current["LEND_JOIN_TOKEN"]:
             console.print("[yellow]![/yellow] this machine runs the coordinator; using its own join token instead")
         console.print("[green]✓[/green] will enroll with this coordinator's join token")
     else:
-        token = join_token or current.get("MESH_JOIN_TOKEN") or ("" if yes else typer.prompt(
+        token = join_token or current.get("LEND_JOIN_TOKEN") or ("" if yes else typer.prompt(
             "Join token (from the admin)", hide_input=True))
         if not token:
             console.print("[red]✗[/red] a join token is required for the first start")
             raise typer.Exit(1)
-        updates["MESH_JOIN_TOKEN"] = token
+        updates["LEND_JOIN_TOKEN"] = token
 
     cores = psutil.cpu_count(logical=True) or 1
     ram_gb = psutil.virtual_memory().total / 1024**3
@@ -260,32 +260,32 @@ def worker(
         return default if yes else typer.confirm(question, default=default)
 
     console.print("\n[bold]Sharing policy[/bold] (you can change these later in .env)")
-    updates["MESH_SHARE_CPU_CORES"] = str(max(1, min(cores, ask(f"CPU cores to share (of {cores})",
+    updates["LEND_SHARE_CPU_CORES"] = str(max(1, min(cores, ask(f"CPU cores to share (of {cores})",
                                                                  max(1, cores // 2)))))
-    updates["MESH_SHARE_MEMORY_GB"] = str(ask(f"Memory to share in GB (of {ram_gb:.0f})", max(1, int(ram_gb // 2))))
+    updates["LEND_SHARE_MEMORY_GB"] = str(ask(f"Memory to share in GB (of {ram_gb:.0f})", max(1, int(ram_gb // 2))))
     idle_minutes = ask("Minutes without keyboard/mouse use before sharing (0 = always, for headless machines)", 5)
-    updates["MESH_IDLE_SECONDS"] = str(int(idle_minutes) * 60)
+    updates["LEND_IDLE_SECONDS"] = str(int(idle_minutes) * 60)
     if has_battery:
-        updates["MESH_REQUIRE_AC_POWER"] = "true" if confirm("Only share while plugged in?", True) else "false"
-    updates["MESH_MAX_JOB_HOURS"] = str(ask("Longest job you will accept, in hours", 12))
-    updates["MESH_ALLOW_SETUP"] = "true" if confirm(
+        updates["LEND_REQUIRE_AC_POWER"] = "true" if confirm("Only share while plugged in?", True) else "false"
+    updates["LEND_MAX_JOB_HOURS"] = str(ask("Longest job you will accept, in hours", 12))
+    updates["LEND_ALLOW_SETUP"] = "true" if confirm(
         "Allow jobs to install packages (pip, npm, Go modules, Cargo crates) / download data in a setup step? "
         "(that step has internet access; the job itself never does)", False) else "false"
-    write_env_file(ENV_FILE, updates, header="MeshCompute settings for this machine. Keep private.")
+    write_env_file(ENV_FILE, updates, header="LendCompute settings for this machine. Keep private.")
     console.print(f"[green]✓[/green] settings saved to {ENV_FILE}")
     console.print(Panel.fit(
         "Start sharing (keep it running; Ctrl+C to stop):\n"
-        "   uv run --env-file .env mesh-agent run\n\n"
+        "   uv run --env-file .env lc-agent run\n\n"
         "The first start prints a [bold]pairing code[/bold]. Read it to the admin so they can approve you.\n\n"
-        "Pause any time:  uv run mesh-agent pause      Resume:  uv run mesh-agent resume\n"
-        "Check:           uv run --env-file .env mesh-agent status",
+        "Pause any time:  uv run lc-agent pause      Resume:  uv run lc-agent resume\n"
+        "Check:           uv run --env-file .env lc-agent status",
         title="Next steps"))
 
 
 # ---------------------------------------------------------------- doctor
 
 def doctor():
-    """Check this machine's MeshCompute setup."""
+    """Check this machine's LendCompute setup."""
     table = Table("Check", "Result", show_header=False, box=None)
 
     def row(ok: bool | None, name: str, detail: str) -> None:
@@ -295,26 +295,26 @@ def doctor():
     runtime, detail = detect_runtime()
     row(runtime is not None, "container runtime", detail)
     env = read_env_file(ENV_FILE)
-    image = env.get("MESH_RUNNER_IMAGE", DEFAULT_IMAGE)
+    image = env.get("LEND_RUNNER_IMAGE", DEFAULT_IMAGE)
     if runtime:
         built = runtime.image_exists(image)
-        row(built, "runner image", image if built else f"{image} not built: run `uv run mesh setup worker`")
+        row(built, "runner image", image if built else f"{image} not built: run `uv run lc setup worker`")
     status = tailscale_status()
     if status is None:
         row(None, "tailscale", "not installed")
     else:
         row(status["running"], "tailscale", status["dns_name"] if status["running"] else "not connected")
-    worker_url = os.getenv("MESH_COORDINATOR_URL") or env.get("MESH_COORDINATOR_URL")
+    worker_url = os.getenv("LEND_COORDINATOR_URL") or env.get("LEND_COORDINATOR_URL")
     if worker_url:
         problem = check_coordinator(worker_url)
         row(problem is None, "coordinator (worker)", problem or worker_url)
     credentials = credentials_path()
     row(credentials.exists() or None, "worker enrollment", str(credentials) if credentials.exists() else "not enrolled")
     cli = read_env_file(config_path())
-    if cli.get("MESH_API_TOKEN"):
+    if cli.get("LEND_API_TOKEN"):
         try:
-            response = httpx.get(f"{cli['MESH_COORDINATOR_URL']}/api/v1/nodes", timeout=10,
-                                 headers={"Authorization": f"Bearer {cli['MESH_API_TOKEN']}"})
+            response = httpx.get(f"{cli['LEND_COORDINATOR_URL']}/api/v1/nodes", timeout=10,
+                                 headers={"Authorization": f"Bearer {cli['LEND_API_TOKEN']}"})
             row(response.status_code == 200, "admin access",
                 f"{len(response.json())} machines" if response.status_code == 200 else f"HTTP {response.status_code}")
         except (httpx.HTTPError, ValueError) as exc:

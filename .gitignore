@@ -1,9 +1,12 @@
-﻿__pycache__/
+__pycache__/
 *.py[cod]
 .venv/
 .env
 *.db
 *.sqlite3
+lc-data/
+lc-results/
+# names from before the rename (MeshCompute)
 mesh-data/
 mesh-results/
 *.tmp

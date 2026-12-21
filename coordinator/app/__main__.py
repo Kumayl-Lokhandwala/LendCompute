@@ -67,15 +67,15 @@ def main() -> None:
     if sys.argv[1:2] == ["stop"]:
         stop()
         return
-    host = os.getenv("MESH_BIND", "127.0.0.1")
-    port = int(os.getenv("MESH_PORT", "8000"))
-    if not os.getenv("MESH_API_TOKEN"):
-        sys.exit("MESH_API_TOKEN is not set. Run `uv run mesh setup coordinator` first.")
+    host = os.getenv("LEND_BIND", "127.0.0.1")
+    port = int(os.getenv("LEND_PORT", "8000"))
+    if not os.getenv("LEND_API_TOKEN"):
+        sys.exit("LEND_API_TOKEN is not set. Run `uv run lc setup coordinator` first.")
     if (other := running_pid()) is not None and other != os.getpid():
         sys.exit(f"The coordinator is already running (pid {other}). Stop it with scripts/stop-coordinator first.")
     if host not in ("127.0.0.1", "localhost", "::1"):
         print(f"WARNING: listening on {host}. Anyone who can reach this address can talk to the coordinator "
-              "over plain HTTP. Prefer MESH_BIND=127.0.0.1 behind `tailscale serve`.", file=sys.stderr)
+              "over plain HTTP. Prefer LEND_BIND=127.0.0.1 behind `tailscale serve`.", file=sys.stderr)
     pid_path().parent.mkdir(parents=True, exist_ok=True)
     pid_path().write_text(str(os.getpid()))
     try:

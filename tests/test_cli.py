@@ -7,8 +7,8 @@ import tarfile
 from pathlib import Path
 
 import pytest
-from mesh_cli import bundle, config, sdk
-from mesh_cli.bundle import (
+from lc_cli import bundle, config, sdk
+from lc_cli.bundle import (
     BundleError,
     JobSpec,
     build_bundle,
@@ -16,8 +16,8 @@ from mesh_cli.bundle import (
     parse_duration,
     parse_memory,
 )
-from mesh_cli.client import MeshError
-from mesh_cli.tui import MeshDashboard
+from lc_cli.client import LendError
+from lc_cli.tui import LendDashboard
 
 
 def names(data: bytes) -> list[str]:
@@ -33,10 +33,10 @@ def project(tmp_path: Path) -> Path:
     (root / "requirements.txt").write_text("numpy\n")
     for secret in (".env", ".env.local", "id.pem"):
         (root / secret).write_text("SECRET")
-    for junk in (".git/config", "node_modules/a.js", "__pycache__/x.pyc", "data/raw/big.bin", "mesh-results/a"):
+    for junk in (".git/config", "node_modules/a.js", "__pycache__/x.pyc", "data/raw/big.bin", "lc-results/a"):
         (root / junk).parent.mkdir(parents=True, exist_ok=True)
         (root / junk).write_text("junk")
-    (root / ".meshignore").write_text("# datasets are downloaded in setup\ndata/raw\n")
+    (root / ".lcignore").write_text("# datasets are downloaded in setup\ndata/raw\n")
     return root
 
 
@@ -45,7 +45,7 @@ def project(tmp_path: Path) -> Path:
 def test_bundle_excludes_secrets_and_junk(tmp_path):
     root = project(tmp_path)
     files = sorted(p.as_posix() for p in collect_files(root))
-    assert files == [".meshignore", "pkg/model.py", "requirements.txt", "train.py"]
+    assert files == [".lcignore", "pkg/model.py", "requirements.txt", "train.py"]
 
 
 def test_bundle_is_deterministic(tmp_path):
@@ -91,9 +91,9 @@ def test_parse_duration(text, expected):
     assert parse_duration(text) == expected
 
 
-def test_spec_from_mesh_toml(tmp_path):
+def test_spec_from_lc_toml(tmp_path):
     root = project(tmp_path)
-    (root / "mesh.toml").write_text('''
+    (root / "lc.toml").write_text('''
 name = "tiny-llm"
 command = ["python", "train.py", "--steps", "100"]
 cpus = 4
@@ -114,7 +114,7 @@ WANDB_MODE = "offline"
 def test_spec_requires_command(tmp_path):
     with pytest.raises(BundleError, match="no command"):
         JobSpec().request("a" * 64, "x")
-    (tmp_path / "mesh.toml").write_text('command = "python train.py"')
+    (tmp_path / "lc.toml").write_text('command = "python train.py"')
     with pytest.raises(BundleError, match="must be a list"):
         JobSpec.load(tmp_path)
 
@@ -125,58 +125,58 @@ def test_sdk_entry_point_calls_function_and_writes_json(tmp_path):
     root = tmp_path / "src"
     (root / "lib").mkdir(parents=True)
     (root / "lib" / "work.py").write_text(
-        "import helper\nfrom mesh_cli import Mesh\n\ndef square(x):\n"
-        "    return {'x': x, 'sq': x * x, 'helper': helper.NAME, 'stub': Mesh.__name__}\n\n"
+        "import helper\nfrom lc_cli import LendCompute\n\ndef square(x):\n"
+        "    return {'x': x, 'sq': x * x, 'helper': helper.NAME, 'stub': LendCompute.__name__}\n\n"
         "if __name__ == '__main__':\n    raise SystemExit('must not run as main')\n")
     (root / "lib" / "helper.py").write_text("NAME = 'local import works'\n")
     (root / sdk.ENTRY_NAME).write_text(sdk.ENTRY_SOURCE)
     (tmp_path / "input.json").write_text(json.dumps({"module": "lib/work.py", "function": "square", "arg": 9}))
     out = tmp_path / "out"
     out.mkdir()
-    env = {**os.environ, "MESH_INPUT": str(tmp_path / "input.json"), "MESH_OUTPUT_DIR": str(out)}
+    env = {**os.environ, "LEND_INPUT": str(tmp_path / "input.json"), "LEND_OUTPUT_DIR": str(out)}
     subprocess.run([sys.executable, sdk.ENTRY_NAME], cwd=root, env=env, check=True)
     assert json.loads((out / "result.json").read_text()) == {"value": {"x": 9, "sq": 81, "helper": "local import works",
-                                                                    "stub": "_NoMeshInsideJobs"}}
+                                                                    "stub": "_NoLendInsideJobs"}}
 
 
 def test_sdk_rejects_lambdas_and_nested_functions(monkeypatch):
-    monkeypatch.setattr(sdk, "MeshClient", lambda *a, **k: object())
-    mesh = sdk.Mesh()
+    monkeypatch.setattr(sdk, "LendClient", lambda *a, **k: object())
+    lc = sdk.LendCompute()
 
     def nested(x):
         return x
 
-    with pytest.raises(sdk.MeshError, match="top-level"):
-        mesh.map(lambda x: x, [1])
-    with pytest.raises(sdk.MeshError, match="top-level"):
-        mesh.map(nested, [1])
+    with pytest.raises(sdk.LendError, match="top-level"):
+        lc.map(lambda x: x, [1])
+    with pytest.raises(sdk.LendError, match="top-level"):
+        lc.map(nested, [1])
 
 
 def test_sdk_refuses_to_run_inside_a_job(monkeypatch):
-    monkeypatch.setenv("MESH_JOB_ID", "x")
-    with pytest.raises(RuntimeError, match="inside a MeshCompute job"):
-        sdk.Mesh()
+    monkeypatch.setenv("LEND_JOB_ID", "x")
+    with pytest.raises(RuntimeError, match="inside a LendCompute job"):
+        sdk.LendCompute()
 
 
 # ---------------------------------------------------------------- config
 
 def test_env_file_merge_keeps_comments_and_is_private(tmp_path):
     path = tmp_path / ".env"
-    path.write_text("# keep me\nMESH_API_TOKEN=old\nOTHER=1\n")
-    config.write_env_file(path, {"MESH_API_TOKEN": "new", "MESH_PORT": "8000"})
-    assert path.read_text() == "# keep me\nMESH_API_TOKEN=new\nOTHER=1\nMESH_PORT=8000\n"
+    path.write_text("# keep me\nLEND_API_TOKEN=old\nOTHER=1\n")
+    config.write_env_file(path, {"LEND_API_TOKEN": "new", "LEND_PORT": "8000"})
+    assert path.read_text() == "# keep me\nLEND_API_TOKEN=new\nOTHER=1\nLEND_PORT=8000\n"
     assert path.stat().st_mode & 0o777 == 0o600
-    assert config.read_env_file(path)["MESH_API_TOKEN"] == "new"
+    assert config.read_env_file(path)["LEND_API_TOKEN"] == "new"
 
 
 def test_cli_settings_precedence(tmp_path, monkeypatch):
     stored = tmp_path / "cli.env"
-    stored.write_text("MESH_COORDINATOR_URL=https://a.ts.net\nMESH_API_TOKEN=from-file\n")
-    monkeypatch.setenv("MESH_CLI_CONFIG", str(stored))
-    monkeypatch.delenv("MESH_API_TOKEN", raising=False)
-    monkeypatch.delenv("MESH_COORDINATOR_URL", raising=False)
+    stored.write_text("LEND_COORDINATOR_URL=https://a.ts.net\nLEND_API_TOKEN=from-file\n")
+    monkeypatch.setenv("LEND_CLI_CONFIG", str(stored))
+    monkeypatch.delenv("LEND_API_TOKEN", raising=False)
+    monkeypatch.delenv("LEND_COORDINATOR_URL", raising=False)
     assert config.load_settings().token == "from-file"
-    monkeypatch.setenv("MESH_API_TOKEN", "from-env")
+    monkeypatch.setenv("LEND_API_TOKEN", "from-env")
     assert config.load_settings().token == "from-env"
 
 
@@ -213,7 +213,7 @@ class FakeClient:
     def approve(self, node_id, pairing_code):
         # Stands in for the coordinator, which is where the code is checked.
         if pairing_code.replace("-", "").upper() != "ABCD1234":
-            raise MeshError("Pairing code does not match; not approved")
+            raise LendError("Pairing code does not match; not approved")
         self.approved.append(node_id)
 
     def cancel(self, job_id):
@@ -222,7 +222,7 @@ class FakeClient:
 
 async def test_dashboard_shows_cluster_and_approves_with_pairing_code():
     client = FakeClient()
-    app = MeshDashboard(client, refresh_seconds=60)
+    app = LendDashboard(client, refresh_seconds=60)
     async with app.run_test(size=(140, 40)) as pilot:
         await pilot.pause(0.5)
         nodes = app.query_one("#nodes")
@@ -248,7 +248,7 @@ async def test_dashboard_shows_cluster_and_approves_with_pairing_code():
 
 async def test_dashboard_streams_selected_job_log_and_cancels():
     client = FakeClient()
-    app = MeshDashboard(client, refresh_seconds=60)
+    app = LendDashboard(client, refresh_seconds=60)
     async with app.run_test(size=(140, 40)) as pilot:
         await pilot.press("2")
         await pilot.pause(0.5)
@@ -269,14 +269,14 @@ async def test_dashboard_streams_selected_job_log_and_cancels():
 def test_worker_setup_never_overwrites_coordinator_join_token(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from mesh_cli import main as cli_main
-    from mesh_cli import setup
+    from lc_cli import main as cli_main
+    from lc_cli import setup
     from typer.testing import CliRunner
 
     env_file = tmp_path / ".env"
-    env_file.write_text("MESH_API_TOKEN=" + "a" * 43 + "\nMESH_JOIN_TOKEN=" + "j" * 43 + "\n")
+    env_file.write_text("LEND_API_TOKEN=" + "a" * 43 + "\nLEND_JOIN_TOKEN=" + "j" * 43 + "\n")
     monkeypatch.setattr(setup, "ENV_FILE", env_file)
-    monkeypatch.setenv("MESH_AGENT_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("LEND_AGENT_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(setup, "_ensure_runtime", lambda: SimpleNamespace(name="podman"))
     monkeypatch.setattr(setup, "_build_image", lambda *a: None)
     monkeypatch.setattr(setup, "tailscale_status", lambda: None)
@@ -285,14 +285,14 @@ def test_worker_setup_never_overwrites_coordinator_join_token(tmp_path, monkeypa
                                                "--join-token", "different-token"])
     assert result.exit_code == 0, result.output
     values = config.read_env_file(env_file)
-    assert values["MESH_JOIN_TOKEN"] == "j" * 43
-    assert values["MESH_COORDINATOR_URL"] == "https://c.tail.ts.net"
+    assert values["LEND_JOIN_TOKEN"] == "j" * 43
+    assert values["LEND_COORDINATOR_URL"] == "https://c.tail.ts.net"
 
 
 def test_tailscale_status_parsing(monkeypatch):
     from types import SimpleNamespace
 
-    from mesh_cli import setup
+    from lc_cli import setup
 
     monkeypatch.setattr(setup, "tailscale_executable", lambda: "/usr/bin/tailscale")
     payload = json.dumps({"BackendState": "Running", "Self": {"DNSName": "box.tail12.ts.net.",
@@ -319,7 +319,7 @@ class TwoJobClient(FakeClient):
 
 
 async def test_dashboard_refresh_keeps_selected_log_and_shows_waiting_reason():
-    app = MeshDashboard(TwoJobClient(), refresh_seconds=60)
+    app = LendDashboard(TwoJobClient(), refresh_seconds=60)
     async with app.run_test(size=(160, 40)) as pilot:
         await pilot.press("2")
         await pilot.pause(0.5)
@@ -338,7 +338,7 @@ async def test_dashboard_refresh_keeps_selected_log_and_shows_waiting_reason():
 
 
 async def test_dashboard_drops_log_answers_for_a_job_no_longer_selected():
-    app = MeshDashboard(TwoJobClient(), refresh_seconds=60)
+    app = LendDashboard(TwoJobClient(), refresh_seconds=60)
     async with app.run_test(size=(160, 40)) as pilot:
         await pilot.pause(0.5)
         app.log_job, app.log_offset = "q1" + "0" * 34, 0
@@ -351,7 +351,7 @@ async def test_dashboard_drops_log_answers_for_a_job_no_longer_selected():
 @pytest.mark.parametrize("size", [(140, 40), (80, 24)])
 async def test_dashboard_fits_the_terminal_and_tab_keys_focus_the_table(size):
     """One row too many gave the whole screen a scrollbar that made it jump on every tab switch."""
-    app = MeshDashboard(FakeClient(), refresh_seconds=60)
+    app = LendDashboard(FakeClient(), refresh_seconds=60)
     async with app.run_test(size=size) as pilot:
         await pilot.pause(0.3)
         for key, table in (("2", "jobs"), ("3", "audit-table"), ("1", "nodes"), ("1", "nodes")):
@@ -363,8 +363,8 @@ async def test_dashboard_fits_the_terminal_and_tab_keys_focus_the_table(size):
 
 
 def test_single_files_run_in_their_language():
-    from mesh_agent.languages import detect
-    from mesh_cli.main import single_file_command
+    from lc_agent.languages import detect
+    from lc_cli.main import single_file_command
 
     for name, language in [("a.py", "python"), ("a.js", "node"), ("a.ts", "node"), ("a.go", "go"),
                            ("Main.java", "java"), ("a.c", "c"), ("a.cpp", "c"), ("a.rs", "rust")]:

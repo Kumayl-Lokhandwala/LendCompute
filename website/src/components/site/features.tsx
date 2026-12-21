@@ -75,16 +75,16 @@ export function Features() {
           <Card className="lg:col-span-2">
             <CardTitle
               icon={Split}
-              title="Fan out with mesh map"
-              body="One job per input line, packed across every free machine. Results return in order as JSON lines, or from Python with Mesh().map()."
+              title="Fan out with lc map"
+              body="One job per input line, packed across every free machine. Results return in order as JSON lines, or from Python with LendCompute().map()."
             />
           </Card>
           <Card className="lg:col-span-2">
             <CardTitle icon={GitFork} title="Any language" body="Python, Node.js, Go, Rust, Java or C/C++. The CLI reads your command and each worker builds that toolchain on first use." />
             <pre className="dark mt-5 overflow-x-auto rounded-xl border bg-[oklch(0.15_0.007_265)] p-4 font-mono text-[12px] leading-6 text-foreground/85">
-              <span className="text-brand">$</span> mesh run ./api -- go test ./...{"\n"}
+              <span className="text-brand">$</span> lc run ./api -- go test ./...{"\n"}
               <span className="text-muted-foreground">languages: Go (detected)</span>{"\n"}
-              <span className="text-brand">$</span> mesh run ./sim -- make run{"\n"}
+              <span className="text-brand">$</span> lc run ./sim -- make run{"\n"}
               <span className="text-muted-foreground">languages: C/C++ (detected)</span>{"\n"}
             </pre>
           </Card>

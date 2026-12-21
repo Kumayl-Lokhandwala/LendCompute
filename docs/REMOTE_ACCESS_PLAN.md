@@ -1,4 +1,4 @@
-# Taking MeshCompute beyond the LAN: a security plan
+# Taking LendCompute beyond the LAN: a security plan
 
 *Written December 2026. Check the vendors' current pricing pages before relying on the plan details below.*
 
@@ -6,8 +6,8 @@
 
 | Phase | State |
 |---|---|
-| 1. Tailscale network setup | **Done, scripted:** `mesh setup coordinator` binds to 127.0.0.1 and runs `tailscale serve`. Step-by-step guide: [SETUP.md](SETUP.md) |
-| 2. Transport hardening | **Done:** agents and the CLI refuse plain HTTP to public addresses; the coordinator binds to 127.0.0.1 by default and warns otherwise; audit log (`mesh audit`); pending enrollments expire after 24 h; a cap of 20 pending machines. Not done: per-IP rate limiting. Behind `tailscale serve`, every request comes from 127.0.0.1, and tokens are 256-bit random, so brute force is not practical. |
+| 1. Tailscale network setup | **Done, scripted:** `lc setup coordinator` binds to 127.0.0.1 and runs `tailscale serve`. Step-by-step guide: [SETUP.md](SETUP.md) |
+| 2. Transport hardening | **Done:** agents and the CLI refuse plain HTTP to public addresses; the coordinator binds to 127.0.0.1 by default and warns otherwise; audit log (`lc audit`); pending enrollments expire after 24 h; a cap of 20 pending machines. Not done: per-IP rate limiting. Behind `tailscale serve`, every request comes from 127.0.0.1, and tokens are 256-bit random, so brute force is not practical. |
 | 3. Friends submit jobs, with approval | Not started (only the admin submits) |
 | 4. Signed jobs | Not started |
 | 5. Sandbox hardening | Partly done: per-job disk limit, image allowlist set by each owner, setup step with network only by owner opt-in. gVisor and digest pinning remain. |
@@ -45,8 +45,8 @@ Agents only make outbound requests to the coordinator. They never listen on a po
 - **How:** install Tailscale on the coordinator machine and **share only that one machine** with each friend's own Tailscale account (*Machines → Share*). Each friend keeps a separate tailnet and installs the Tailscale app, signed in to their own account. They can reach only the shared coordinator, not your other devices and not each other.
 - **TLS:** run `tailscale serve --bg 8000` on the coordinator. It gets a real HTTPS certificate for `https://<machine>.<tailnet>.ts.net` and proxies to `127.0.0.1:8000`.
 - **Run uvicorn on `--host 127.0.0.1`**, never `0.0.0.0`. Only `tailscale serve` can then reach it, and nothing on your LAN or Wi-Fi can.
-- Agents use `MESH_COORDINATOR_URL=https://<machine>.<tailnet>.ts.net`.
-- **Security:** WireGuard encryption, devices tied to identities, and no public exposure. You can remove a friend's share at any time, which stacks with revoking their node in MeshCompute.
+- Agents use `LEND_COORDINATOR_URL=https://<machine>.<tailnet>.ts.net`.
+- **Security:** WireGuard encryption, devices tied to identities, and no public exposure. You can remove a friend's share at any time, which stacks with revoking their node in LendCompute.
 - **Trade-offs:** you depend on Tailscale's hosted control plane, and it's free only for non-commercial use. Check how shared users count against the plan when you set it up.
 
 ### Option B: Headscale, the fully free and open-source version of A
@@ -63,7 +63,7 @@ Agents only make outbound requests to the coordinator. They never listen on a po
 
 ### Option D: Cloudflare Tunnel, if friends refuse to install a VPN app
 
-- `cloudflared` on the coordinator makes an outbound tunnel. No ports are opened, and you get HTTPS at `mesh.yourdomain.com`. The tunnel is free, but you need a domain, roughly $10/year.
+- `cloudflared` on the coordinator makes an outbound tunnel. No ports are opened, and you get HTTPS at `compute.yourdomain.com`. The tunnel is free, but you need a domain, roughly $10/year.
 - **The coordinator becomes reachable from the internet**, so it must sit behind **Cloudflare Access**: friends log in with email or Google to use the dashboard, and agents use Access service tokens. Never expose it on bearer tokens alone.
 - This has the largest attack surface of the four. Use it only together with phase 2 and phase 4.
 
@@ -73,18 +73,18 @@ Agents only make outbound requests to the coordinator. They never listen on a po
 - Use plain HTTP anywhere outside your home LAN.
 - Share the admin token with anyone, or commit `.env`.
 
-**Recommendation:** start with **Option A**. If you outgrow the free plan or want no vendor dependency, move to **B** or **C**. The MeshCompute side is identical, because only `MESH_COORDINATOR_URL` changes.
+**Recommendation:** start with **Option A**. If you outgrow the free plan or want no vendor dependency, move to **B** or **C**. The LendCompute side is identical, because only `LEND_COORDINATOR_URL` changes.
 
-## 4. Changes in MeshCompute, by phase
+## 4. Changes in LendCompute, by phase
 
 ### Phase 1: network setup, no code changes (do this before inviting anyone)
 1. Set up Option A. Run the coordinator with `--host 127.0.0.1` behind `tailscale serve`.
 2. Generate fresh tokens: `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 3. Send friends the join token and the coordinator URL over a private channel. Approve each machine only after the friend reads you their pairing code.
-4. When everyone has joined, empty `MESH_JOIN_TOKEN` and restart the coordinator to close enrollment.
+4. When everyone has joined, empty `LEND_JOIN_TOKEN` and restart the coordinator to close enrollment.
 
 ### Phase 2: transport hardening (small)
-- Make the agent refuse a non-HTTPS `MESH_COORDINATOR_URL` unless the host is loopback, an RFC 1918 address or a Tailscale `100.x` address, or `MESH_ALLOW_INSECURE=1` is set.
+- Make the agent refuse a non-HTTPS `LEND_COORDINATOR_URL` unless the host is loopback, an RFC 1918 address or a Tailscale `100.x` address, or `LEND_ALLOW_INSECURE=1` is set.
 - Make the coordinator bind to `127.0.0.1` by default, with a startup warning if it is bound to `0.0.0.0` without TLS.
 - Rate-limit `/enroll` and failed authentication by client IP.
 - Add an append-only `audit_log` table recording enroll, approve, revoke, submit, cancel and authentication failures, and show it in the dashboard.
@@ -95,12 +95,12 @@ For when friends should also *use* the pool, not only lend to it.
 - **User accounts:** each friend gets a personal submit token, stored hashed and revocable. Every job records `submitted_by`.
 - **Job approval queue:** jobs from non-admin users start as `awaiting_approval`. You see the name, resources and full source in the dashboard and click Approve or Reject. You can add per-user auto-approve once you trust someone.
 - **Quotas:** set per-user limits on concurrent jobs, CPU-hours per day and maximum resources per job.
-- **Per-node allowlists:** a worker's owner sets `MESH_ALLOWED_SUBMITTERS=alice,bob` and the agent refuses other submitters' jobs. The coordinator passes `submitted_by` along with the job.
+- **Per-node allowlists:** a worker's owner sets `LEND_ALLOWED_SUBMITTERS=alice,bob` and the agent refuses other submitters' jobs. The coordinator passes `submitted_by` along with the job.
 - Results are visible only to the submitter and the admin.
 
 ### Phase 4: end-to-end signed jobs (defends against a compromised coordinator)
 - Each submitter has an Ed25519 key pair. The CLI and dashboard sign `{job_id, operation, source_sha256, resources, submitted_by, expires_at}`.
-- Each **agent's owner** pins trusted public keys locally (`~/.meshcompute/trusted_keys`). The agent checks the signature and expiry, and checks that the hash matches the source, before running anything. A job that fails any check is rejected and reported.
+- Each **agent's owner** pins trusted public keys locally (`~/.lendcompute/trusted_keys`). The agent checks the signature and expiry, and checks that the hash matches the source, before running anything. A job that fails any check is rejected and reported.
 - After this, even full control of the coordinator or the admin token cannot run code on a friend's machine without a key that friend chose to trust.
 
 ### Phase 5: sandbox hardening
@@ -113,5 +113,5 @@ For when friends should also *use* the pool, not only lend to it.
 ## 5. Ongoing practices
 - Review the dashboard regularly. Revoke machines you don't recognise or that have been silent for months.
 - Rotate the admin token if it ever leaves your machine. Rotate the join token after each round of invitations.
-- Back up `meshcompute.db`. It holds node secret hashes, so keep it private.
+- Back up `lendcompute.db`. It holds node secret hashes, so keep it private.
 - Treat the coordinator machine as sensitive: enable disk encryption and use a strong login password.

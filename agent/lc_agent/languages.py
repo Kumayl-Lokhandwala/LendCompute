@@ -5,7 +5,7 @@ A job names the languages it needs; the worker builds an image for that exact se
 job asks for it (layered on the base, so the base is stored once) and reuses it afterwards.
 
 The Dockerfiles are generated here so that the base, every language and every combination stay in
-step. `mesh-agent dockerfile python node` prints the one a worker would build.
+step. `lc-agent dockerfile python node` prints the one a worker would build.
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from pathlib import Path, PurePosixPath
 
 # Bump when a fragment below changes, so workers build fresh images instead of reusing old ones.
 VERSION = "0.3"
-BASE_IMAGE = f"meshcompute/runner:{VERSION}"
+BASE_IMAGE = f"lendcompute/runner:{VERSION}"
 
 # Canonical order: image names and Dockerfile layers follow it, so equal sets share cached layers.
 LANGUAGES = ("python", "node", "go", "rust", "java", "c")
@@ -83,16 +83,16 @@ def normalize(names: Iterable[str] | str | None) -> list[str]:
 
 def image_for(languages: Iterable[str]) -> str:
     chosen = normalize(languages)
-    return f"meshcompute/runner-{'-'.join(chosen)}:{VERSION}" if chosen else BASE_IMAGE
+    return f"lendcompute/runner-{'-'.join(chosen)}:{VERSION}" if chosen else BASE_IMAGE
 
 
 def base_dockerfile() -> str:
     return "\n".join([
-        "# MeshCompute base runner: common CLI tools, no programming languages.",
+        "# LendCompute base runner: common CLI tools, no programming languages.",
         "FROM debian:trixie-slim",
         "RUN apt-get update && apt-get install -y --no-install-recommends " + " ".join(BASE_PACKAGES)
         + " && rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/info",
-        "RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin meshjob",
+        "RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin lcjob",
         "USER 10001:10001",
         "WORKDIR /job",
         "",
@@ -103,7 +103,7 @@ def dockerfile(languages: Iterable[str], base: str = BASE_IMAGE) -> str:
     chosen = normalize(languages)
     if not chosen:
         return base_dockerfile()
-    lines = [f"# MeshCompute runner for: {', '.join(LABELS[name] for name in chosen)}"]
+    lines = [f"# LendCompute runner for: {', '.join(LABELS[name] for name in chosen)}"]
     lines += [f"FROM {STAGES[name]} AS {name}" for name in chosen if name in STAGES]
     lines += [f"FROM {base}", "USER root"]
     packages = list(dict.fromkeys(pkg for name in chosen for pkg in APT_PACKAGES.get(name, [])))
@@ -129,7 +129,7 @@ def build_command(runtime_cmd, tag: str, text: str) -> tuple[list[str], tempfile
 
     Returns the command and the temporary directory holding the Dockerfile; keep it until the build ends.
     """
-    context = tempfile.TemporaryDirectory(prefix="mesh-image-")
+    context = tempfile.TemporaryDirectory(prefix="lc-image-")
     path = Path(context.name) / "Dockerfile"
     path.write_text(text, encoding="utf-8")
     return runtime_cmd("build", "-t", tag, "-f", str(path), context.name), context

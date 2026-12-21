@@ -2,7 +2,7 @@ import { ImageResponse } from "next/og";
 
 // Generated once at build time, used for link previews. Static export needs this marked static explicitly.
 export const dynamic = "force-static";
-export const alt = "MeshCompute: your friends' idle laptops are your compute cluster";
+export const alt = "LendCompute: your friends' idle laptops are your compute cluster";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -30,7 +30,7 @@ export default function OpengraphImage() {
             <circle cx="10" cy="21.5" r="2.8" fill="#93c5fd" />
             <circle cx="22" cy="21.5" r="2.8" fill="#a78bfa" />
           </svg>
-          <span style={{ fontSize: 34, fontWeight: 600, letterSpacing: -0.5 }}>MeshCompute</span>
+          <span style={{ fontSize: 34, fontWeight: 600, letterSpacing: -0.5 }}>LendCompute</span>
         </div>
         <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
           <div style={{ fontSize: 76, fontWeight: 700, letterSpacing: -3, lineHeight: 1.02, maxWidth: 980 }}>

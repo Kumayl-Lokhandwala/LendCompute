@@ -1,6 +1,6 @@
 # Architecture
 
-MeshCompute turns a few trusted friends' idle laptops into a private compute pool. One person, the
+LendCompute turns a few trusted friends' idle laptops into a private compute pool. One person, the
 **admin**, runs a **coordinator** and sends jobs. Friends run a **worker agent** that lends their machine
 only while they're away. Everything travels over a private Tailscale network.
 
@@ -12,7 +12,7 @@ For step-by-step flows (enrollment, a job's life, preemption), see [FLOWS.md](FL
 flowchart TB
     subgraph admin["Your machine (admin)"]
         direction LR
-        cli["mesh CLI / SDK / dashboard<br/><i>cli/mesh_cli</i>"]
+        cli["lc CLI / SDK / dashboard<br/><i>cli/lc_cli</i>"]
         serve["tailscale serve<br/>HTTPS :443"]
         coord["Coordinator<br/>FastAPI + SQLite<br/><i>coordinator/app</i>"]
         cli -- "HTTPS, admin token" --> serve
@@ -20,14 +20,14 @@ flowchart TB
     end
     subgraph friendA["Friend's laptop"]
         direction LR
-        agentA["mesh-agent<br/><i>agent/mesh_agent</i>"]
+        agentA["lc-agent<br/><i>agent/lc_agent</i>"]
         engineA["Docker or Podman"]
         jobA["Job container<br/>no network"]
         agentA --> engineA --> jobA
     end
     subgraph friendB["Another friend's laptop"]
         direction LR
-        agentB["mesh-agent"]
+        agentB["lc-agent"]
         engineB["Docker or Podman"]
         agentB --> engineB
     end
@@ -38,10 +38,10 @@ flowchart TB
 | Component | Code | Role |
 |---|---|---|
 | Coordinator | `coordinator/app/main.py` | The single source of truth: machines and their approval, the job queue, scheduling, leases, uploaded bundles, logs, outputs, checkpoints and the audit log. Binds to `127.0.0.1`; `tailscale serve` is the only way in. |
-| Worker agent | `agent/mesh_agent/` | Runs on each friend's machine. Decides from the owner's policy whether the machine may be used right now, sends heartbeats, pulls jobs, runs them in containers, streams logs and uploads results. |
-| CLI, SDK, dashboard | `cli/mesh_cli/` | What the admin uses: `mesh run`, `mesh map`, `mesh dashboard` (Textual), the Python `Mesh` SDK, and the `mesh setup` wizards. |
-| Container runtime | Docker or Podman | Isolates each job. The agent finds whichever is running (`agent/mesh_agent/runtime.py`). |
-| Runner images | `agent/mesh_agent/languages.py` | A small base image plus language images built on demand (see below). |
+| Worker agent | `agent/lc_agent/` | Runs on each friend's machine. Decides from the owner's policy whether the machine may be used right now, sends heartbeats, pulls jobs, runs them in containers, streams logs and uploads results. |
+| CLI, SDK, dashboard | `cli/lc_cli/` | What the admin uses: `lc run`, `lc map`, `lc dashboard` (Textual), the Python `LendCompute` SDK, and the `lc setup` wizards. |
+| Container runtime | Docker or Podman | Isolates each job. The agent finds whichever is running (`agent/lc_agent/runtime.py`). |
+| Runner images | `agent/lc_agent/languages.py` | A small base image plus language images built on demand (see below). |
 | Tailscale | external | Private WireGuard network with MagicDNS and HTTPS certificates. Friends reach only the shared coordinator machine. |
 | Website | `website/` | Static Next.js landing page. Not part of the runtime. |
 
@@ -55,7 +55,7 @@ coordinator) has to be reachable, and only inside the tailnet.
 
 ### Data
 
-A single SQLite database (`meshcompute.db` at the repo root, or `MESH_DB_PATH`) holds three tables:
+A single SQLite database (`lendcompute.db` at the repo root, or `LEND_DB_PATH`) holds three tables:
 
 - **nodes**: hardware (cores, RAM, CPU load), owner policy reported on every heartbeat (shared cores and
   memory, max job length, setup allowed, allowed images, languages), approval state, a hash of the node's
@@ -65,12 +65,12 @@ A single SQLite database (`meshcompute.db` at the repo root, or `MESH_DB_PATH`) 
   checkpoint hashes.
 - **audit**: enrollments, approvals, revocations, submissions, cancellations and failed logins.
 
-Files live under `mesh-data/` (or `MESH_DATA_DIR`):
+Files live under `lc-data/` (or `LEND_DATA_DIR`):
 
 ```
-mesh-data/
+lc-data/
   artifacts/<sha[:2]>/<sha256>   bundles, outputs and checkpoints, content-addressed (deduplicated)
-  logs/<job-id>.log              job logs, appended by workers, capped at MESH_MAX_LOG_MB
+  logs/<job-id>.log              job logs, appended by workers, capped at LEND_MAX_LOG_MB
   coordinator.pid                written while the coordinator runs (used by stop-coordinator)
 ```
 
@@ -108,7 +108,7 @@ response tells the agent to stop it.
 
 ```mermaid
 stateDiagram-v2
-    [*] --> queued: mesh run / mesh map
+    [*] --> queued: lc run / lc map
     queued --> scheduled: a machine has room
     scheduled --> queued: machine went offline or stopped sharing
     scheduled --> running: worker claims it (attempt + 1)
@@ -116,9 +116,9 @@ stateDiagram-v2
     running --> failed: non-zero exit, timeout, limits, setup failure
     running --> queued: owner came back (attempt refunded) or lease expired
     running --> failed: lease lost 3 times
-    queued --> cancelled: mesh cancel
-    scheduled --> cancelled: mesh cancel
-    running --> cancelled: mesh cancel
+    queued --> cancelled: lc cancel
+    scheduled --> cancelled: lc cancel
+    running --> cancelled: lc cancel
     completed --> [*]
     failed --> [*]
     cancelled --> [*]
@@ -132,8 +132,8 @@ stateDiagram-v2
     pending --> approved: admin types the matching pairing code
     pending --> revoked: admin rejects, or 5 wrong codes
     pending --> [*]: not approved within 24 h (removed)
-    approved --> revoked: mesh revoke
-    revoked --> [*]: mesh remove
+    approved --> revoked: lc revoke
+    revoked --> [*]: lc remove
 ```
 
 Separately, every machine is `online` or `offline` (heartbeats), and `accepting_jobs` or not (the
@@ -142,7 +142,7 @@ owner's policy: idle time, AC power, sharing hours, pause switch, CPU load).
 ### API
 
 All endpoints are under `/api/v1` except `/health`. Admin endpoints need `Authorization: Bearer
-<MESH_API_TOKEN>`. Enrollment needs the join token. Worker endpoints need the node's own secret, and a
+<LEND_API_TOKEN>`. Enrollment needs the join token. Worker endpoints need the node's own secret, and a
 worker can only touch jobs currently assigned to it.
 
 | Endpoint | Who | Purpose |
@@ -167,7 +167,7 @@ worker can only touch jobs currently assigned to it.
 
 ## Worker internals
 
-### The agent loop (`agent/mesh_agent/main.py`)
+### The agent loop (`agent/lc_agent/main.py`)
 
 Every 5 seconds, or sooner when a job finishes, the agent:
 
@@ -179,10 +179,10 @@ Every 5 seconds, or sooner when a job finishes, the agent:
 5. stops any job the coordinator asks it to abort (cancelled, or reassigned);
 6. while there is room, claims and starts jobs, each on its own thread.
 
-On Ctrl+C, SIGTERM or `mesh-agent stop` it stops taking work, gives running jobs their checkpoint
+On Ctrl+C, SIGTERM or `lc-agent stop` it stops taking work, gives running jobs their checkpoint
 window, keeps heartbeating until each has been handed back, and exits.
 
-### Running a job (`agent/mesh_agent/executor.py`)
+### Running a job (`agent/lc_agent/executor.py`)
 
 ```mermaid
 flowchart TD
@@ -206,38 +206,38 @@ Inside the job container:
 | Path | Contents | Mode |
 |---|---|---|
 | `/job/src` | A copy of the project (the working directory) | writable |
-| `/job/input/input.json` | The job's input (`mesh map` item or SDK argument), also `$MESH_INPUT` | read-only |
-| `/job/output` | Everything written here is returned (`$MESH_OUTPUT_DIR`) | writable |
-| `/job/checkpoint` | Saved on preemption and every 10 minutes, restored on resume (`$MESH_CHECKPOINT_DIR`) | writable |
-| `/job/env` | The cached environment from the setup step: venv, `node_modules`, Go module cache, vendored crates, `cache/` (`$MESH_CACHE_DIR`) | read-only |
+| `/job/input/input.json` | The job's input (`lc map` item or SDK argument), also `$LEND_INPUT` | read-only |
+| `/job/output` | Everything written here is returned (`$LEND_OUTPUT_DIR`) | writable |
+| `/job/checkpoint` | Saved on preemption and every 10 minutes, restored on resume (`$LEND_CHECKPOINT_DIR`) | writable |
+| `/job/env` | The cached environment from the setup step: venv, `node_modules`, Go module cache, vendored crates, `cache/` (`$LEND_CACHE_DIR`) | read-only |
 | `/job/scratch` | `HOME` and `TMPDIR`, discarded afterwards | writable |
 | `/tmp` | Small tmpfs, mounted `noexec` | writable |
 
 Container flags for every job: `--network=none`, `--read-only`, `--cap-drop=ALL`,
 `--security-opt=no-new-privileges`, `--user=10001:10001`, `--pids-limit=1024`, `--cpus`, `--memory`,
 and `--pull=never`. The setup step uses the same flags but with network access, and only on machines
-whose owner set `MESH_ALLOW_SETUP=true`.
+whose owner set `LEND_ALLOW_SETUP=true`.
 
-On the worker, everything lives in `~/.meshcompute/` (or `MESH_AGENT_HOME`):
+On the worker, everything lives in `~/.lendcompute/` (or `LEND_AGENT_HOME`):
 
 ```
-~/.meshcompute/
+~/.lendcompute/
   node.json          this machine's id, secret and pairing code (owner-only)
   jobs/              per-job working directories, deleted after each job
-  envs/<key>/        cached setup environments, evicted beyond MESH_MAX_ENV_CACHE_GB
+  envs/<key>/        cached setup environments, evicted beyond LEND_MAX_ENV_CACHE_GB
   pip-cache/         pip and npm download caches
   agent.pid          written while the agent runs (used by stop-worker)
-  paused             present while sharing is paused (mesh-agent pause)
+  paused             present while sharing is paused (lc-agent pause)
 ```
 
 ### Images and languages
 
-Each worker builds a small **base image** (`meshcompute/runner:0.3`, Debian with git, curl, wget, jq,
+Each worker builds a small **base image** (`lendcompute/runner:0.3`, Debian with git, curl, wget, jq,
 sqlite3 and zip: about 230 MB) during setup. A job's languages (`python`, `node`, `go`, `rust`, `java`,
-`c`) map to an image such as `meshcompute/runner-python-c:0.3`, which the worker builds **the first time a
+`c`) map to an image such as `lendcompute/runner-python-c:0.3`, which the worker builds **the first time a
 job needs it**, layered on the base. The Dockerfiles are generated in `languages.py` from per-language
 fragments: toolchains are copied from the official `python`, `node`, `golang` and `rust` images, and
-Java and the C toolchain come from Debian packages. `mesh-agent dockerfile python node` prints exactly what
+Java and the C toolchain come from Debian packages. `lc-agent dockerfile python node` prints exactly what
 a worker would build.
 
 The CLI detects the languages from the command (`node bench.js` means `node`; a shell script or Makefile
@@ -258,12 +258,12 @@ lockfile:
 
 ## CLI, SDK and dashboard
 
-- `mesh run` bundles a project (skipping `.git`, virtualenvs, `node_modules` and secrets such as `.env`,
-  `*.pem`, `*.key`, plus `.meshignore` patterns), uploads it once by content hash, submits the job,
+- `lc run` bundles a project (skipping `.git`, virtualenvs, `node_modules` and secrets such as `.env`,
+  `*.pem`, `*.key`, plus `.lcignore` patterns), uploads it once by content hash, submits the job,
   streams the log, and downloads outputs.
-- `mesh map` submits one job per input line as a group and collects results in input order.
-- The SDK (`mesh_cli.sdk.Mesh`) does the same from Python. Results travel as JSON, never pickles.
-- `mesh dashboard` is a Textual app polling the coordinator every 3 seconds, with tabs for machines,
+- `lc map` submits one job per input line as a group and collects results in input order.
+- The SDK (`lc_cli.sdk.LendCompute`) does the same from Python. Results travel as JSON, never pickles.
+- `lc dashboard` is a Textual app polling the coordinator every 3 seconds, with tabs for machines,
   jobs (with the selected job's live log) and the security log.
 
 ## Design decisions

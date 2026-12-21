@@ -3,14 +3,14 @@
 Layout inside the container:
     /job/src         the uploaded project (writable copy; not returned)
     /job/input       input.json for this job (read-only)
-    /job/env         cached virtualenv + MESH_CACHE_DIR from the setup step (read-only when running)
-    /job/output      returned to the submitter as output.tar.gz          ($MESH_OUTPUT_DIR)
+    /job/env         cached virtualenv + LEND_CACHE_DIR from the setup step (read-only when running)
+    /job/output      returned to the submitter as output.tar.gz          ($LEND_OUTPUT_DIR)
     /job/checkpoint  saved periodically and when the job is preempted,
-                     restored when it resumes on another machine          ($MESH_CHECKPOINT_DIR)
+                     restored when it resumes on another machine          ($LEND_CHECKPOINT_DIR)
     /job/scratch     HOME and TMPDIR; discarded
 
 Two phases:
-    setup  (optional, only if the owner set MESH_ALLOW_SETUP): `pip install -r requirements` and/or the
+    setup  (optional, only if the owner set LEND_ALLOW_SETUP): `pip install -r requirements` and/or the
            job's setup command, WITH network. Cached per (image, requirements, setup command).
     run    the job's command, with NO network.
 """
@@ -33,6 +33,7 @@ from typing import Protocol
 
 from .dependencies import manifest_files
 from .languages import build_command, describe, dockerfile, image_for, normalize
+from .legacy import job_aliases
 from .policy import Policy, state_dir
 from .runtime import JOB_LABEL, Runtime
 
@@ -41,9 +42,9 @@ MONITOR_SECONDS = 15.0
 STOP_GRACE_SECONDS = 30
 TAIL_BYTES = 16_384
 MAX_LOCAL_LOG_BYTES = 200 * 1024**2
-CHECKPOINT_SYNC_SECONDS = float(os.getenv("MESH_CHECKPOINT_SYNC_SECONDS", "600"))
-SETUP_TIMEOUT_SECONDS = float(os.getenv("MESH_SETUP_TIMEOUT_MINUTES", "30")) * 60
-IMAGE_BUILD_TIMEOUT_SECONDS = float(os.getenv("MESH_IMAGE_BUILD_MINUTES", "30")) * 60
+CHECKPOINT_SYNC_SECONDS = float(os.getenv("LEND_CHECKPOINT_SYNC_SECONDS", "600"))
+SETUP_TIMEOUT_SECONDS = float(os.getenv("LEND_SETUP_TIMEOUT_MINUTES", "30")) * 60
+IMAGE_BUILD_TIMEOUT_SECONDS = float(os.getenv("LEND_IMAGE_BUILD_MINUTES", "30")) * 60
 MAX_EXTRACT_BYTES = 4 * 1024**3
 ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 RESERVED_ENV = {"PATH", "HOME", "VIRTUAL_ENV", "PYTHONPATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "USER"}
@@ -67,15 +68,15 @@ RUN_WRAPPER = 'umask 0000\n' + ENV_ACTIVATE + 'exec "$@"\n'
 SETUP_WRAPPER = """umask 0000
 set -e
 mkdir -p /job/env/cache "$TMPDIR"
-if [ -n "$MESH_REQUIREMENTS" ]; then
-  echo "[mesh] installing $MESH_REQUIREMENTS"
+if [ -n "$LEND_REQUIREMENTS" ]; then
+  echo "[lc] installing $LEND_REQUIREMENTS"
   python -m venv /job/env/venv
-  /job/env/venv/bin/pip install --no-input --disable-pip-version-check -r "/job/src/$MESH_REQUIREMENTS"
+  /job/env/venv/bin/pip install --no-input --disable-pip-version-check -r "/job/src/$LEND_REQUIREMENTS"
 fi
-for ecosystem in $MESH_INSTALL; do
+for ecosystem in $LEND_INSTALL; do
   case "$ecosystem" in
   node)
-    echo "[mesh] installing npm packages from package.json"
+    echo "[lc] installing npm packages from package.json"
     mkdir -p /job/env/node
     for file in package.json package-lock.json npm-shrinkwrap.json .npmrc; do
       if [ -f "/job/src/$file" ]; then cp "/job/src/$file" /job/env/node/; fi
@@ -87,13 +88,13 @@ for ecosystem in $MESH_INSTALL; do
     fi
     ;;
   go)
-    echo "[mesh] downloading Go modules from go.mod"
+    echo "[lc] downloading Go modules from go.mod"
     mkdir -p /job/env/go/mod
     # -modcacherw: leave the module cache deletable, so old environments can be evicted.
     (cd /job/src && GOMODCACHE=/job/env/go/mod GOFLAGS=-modcacherw go mod download)
     ;;
   rust)
-    echo "[mesh] vendoring Cargo crates from Cargo.toml"
+    echo "[lc] vendoring Cargo crates from Cargo.toml"
     # cargo vendor may write Cargo.lock, and the project is read-only here: work on a copy.
     rm -rf /job/scratch/cargo-project && mkdir -p /job/scratch/cargo-project /job/env/cargo
     (cd /job/src && tar --exclude=./target -cf - .) | (cd /job/scratch/cargo-project && tar -xf -)
@@ -103,7 +104,7 @@ for ecosystem in $MESH_INSTALL; do
     ;;
   esac
 done
-""" + ENV_ACTIVATE + """if [ "$#" -gt 0 ]; then echo "[mesh] running setup command"; "$@"; fi
+""" + ENV_ACTIVATE + """if [ "$#" -gt 0 ]; then echo "[lc] running setup command"; "$@"; fi
 """
 
 
@@ -184,7 +185,7 @@ def fingerprint(path: Path) -> tuple[int, int, float]:
 
 def open_to_container(path: Path) -> None:
     """Job containers run as an unprivileged user (uid 10001) that differs from the host user.
-    The job's own directories are made world-writable; their parent (~/.meshcompute) stays 0700."""
+    The job's own directories are made world-writable; their parent (~/.lendcompute) stays 0700."""
     for root, dirs, files in os.walk(path):
         for name in dirs:
             os.chmod(os.path.join(root, name), 0o777)
@@ -311,7 +312,7 @@ class Paths:
 
 def safe_env(env: dict) -> dict[str, str]:
     return {key: str(value) for key, value in (env or {}).items()
-            if ENV_NAME.match(key) and key.upper() not in RESERVED_ENV and not key.upper().startswith("MESH_")}
+            if ENV_NAME.match(key) and key.upper() not in RESERVED_ENV and not key.upper().startswith("LEND_")}
 
 
 def env_cache_key(job: dict, image: str, src: Path) -> str:
@@ -344,7 +345,7 @@ class JobRun:
     def note(self, message: str) -> None:
         assert self.paths is not None
         with self.paths.log.open("ab") as handle:
-            handle.write(f"[mesh] {message}\n".encode())
+            handle.write(f"[lc] {message}\n".encode())
 
     # -- container plumbing
     def container_command(self, name: str, argv: list[str], *, network: bool, mounts: list[tuple[Path, str, bool]],
@@ -445,7 +446,7 @@ class JobRun:
         if self.languages and not self.job.get("image"):
             missing = [name for name in self.languages if name not in self.policy.languages]
             if missing:
-                raise ValueError(f"this machine doesn't offer {', '.join(missing)} (MESH_LANGUAGES)")
+                raise ValueError(f"this machine doesn't offer {', '.join(missing)} (LEND_LANGUAGES)")
             with _build_lock(self.image):
                 if not self.runtime.image_exists(self.image):
                     self.note(f"building the image for {describe(self.languages)}: the first job here that "
@@ -458,7 +459,7 @@ class JobRun:
         if self.runtime.image_exists(self.image):
             return
         if self.image == self.policy.runner_image:
-            raise ValueError(f"runner image {self.image} is not built on this machine (run `mesh setup worker`)")
+            raise ValueError(f"runner image {self.image} is not built on this machine (run `lc setup worker`)")
         self.note(f"pulling allowed image {self.image}")
         if not self.runtime.pull(self.image):
             raise ValueError(f"could not pull image {self.image}")
@@ -481,7 +482,7 @@ class JobRun:
                     if self.cancel.is_set():
                         raise JobPreempted()
                     raise ValueError(f"building the image took over {IMAGE_BUILD_TIMEOUT_SECONDS / 60:.0f} minutes "
-                                     "(MESH_IMAGE_BUILD_MINUTES)")
+                                     "(LEND_IMAGE_BUILD_MINUTES)")
                 time.sleep(0.5)
         if process.returncode != 0:
             raise ValueError(f"building image {self.image} failed (exit code {process.returncode}); see the job log")
@@ -492,7 +493,7 @@ class JobRun:
         if not self.job.get("requirements") and not self.job.get("setup") and not self.job.get("install"):
             return None
         if not self.policy.allow_setup:
-            raise ValueError("this machine does not allow setup steps (MESH_ALLOW_SETUP)")
+            raise ValueError("this machine does not allow setup steps (LEND_ALLOW_SETUP)")
         envs = state_dir() / "envs"
         envs.mkdir(parents=True, exist_ok=True)
         key = env_cache_key(self.job, self.image, self.paths.src)
@@ -516,10 +517,10 @@ class JobRun:
         pip_cache.mkdir(exist_ok=True)
         os.chmod(pip_cache, 0o777)
         self.note(f"setting up environment {key[:12]} (network allowed for this step only)")
-        name = f"mesh-setup-{uuid.uuid4().hex[:12]}"
+        name = f"lc-setup-{uuid.uuid4().hex[:12]}"
         env = {"HOME": "/job/scratch", "TMPDIR": "/job/scratch/tmp", "PIP_CACHE_DIR": "/job/pip-cache",
-               "MESH_CACHE_DIR": "/job/env/cache", "MESH_REQUIREMENTS": self.job.get("requirements") or "",
-               "MESH_INSTALL": " ".join(self.job.get("install") or []), "PYTHONUNBUFFERED": "1",
+               "LEND_CACHE_DIR": "/job/env/cache", "LEND_REQUIREMENTS": self.job.get("requirements") or "",
+               "LEND_INSTALL": " ".join(self.job.get("install") or []), "PYTHONUNBUFFERED": "1",
                # npm's download cache survives between environments, like pip's.
                "NPM_CONFIG_CACHE": "/job/pip-cache/npm"}
         command = self.container_command(
@@ -566,15 +567,16 @@ class JobRun:
                 open_to_container(directory)
             env_dir = self.prepare_environment()
 
-            name = f"mesh-job-{uuid.uuid4().hex[:12]}"
+            name = f"lc-job-{uuid.uuid4().hex[:12]}"
             env = {
                 "HOME": "/job/scratch", "TMPDIR": "/job/scratch/tmp", "PYTHONUNBUFFERED": "1",
-                "MESH_JOB_ID": self.job_id, "MESH_ATTEMPT": str(self.job.get("attempts", 1)),
-                "MESH_INPUT": "/job/input/input.json", "MESH_OUTPUT_DIR": "/job/output",
-                "MESH_CHECKPOINT_DIR": "/job/checkpoint", "MESH_CACHE_DIR": "/job/env/cache",
-                "MESH_CPUS": str(self.cpus), "OMP_NUM_THREADS": str(self.cpus),
-                "MKL_NUM_THREADS": str(self.cpus), **safe_env(self.job.get("env") or {}),
+                "LEND_JOB_ID": self.job_id, "LEND_ATTEMPT": str(self.job.get("attempts", 1)),
+                "LEND_INPUT": "/job/input/input.json", "LEND_OUTPUT_DIR": "/job/output",
+                "LEND_CHECKPOINT_DIR": "/job/checkpoint", "LEND_CACHE_DIR": "/job/env/cache",
+                "LEND_CPUS": str(self.cpus), "OMP_NUM_THREADS": str(self.cpus),
+                "MKL_NUM_THREADS": str(self.cpus),
             }
+            env = {**env, **job_aliases(env), **safe_env(self.job.get("env") or {})}
             mounts = [(paths.src, "/job/src", False), (paths.input, "/job/input", True),
                       (paths.output, "/job/output", False), (paths.checkpoint, "/job/checkpoint", False),
                       (paths.scratch, "/job/scratch", False)]

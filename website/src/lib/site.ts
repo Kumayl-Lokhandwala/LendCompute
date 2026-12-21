@@ -1,9 +1,9 @@
 export const site = {
-  name: "MeshCompute",
+  name: "LendCompute",
   tagline: "Your friends' idle laptops, as your compute cluster.",
   description:
-    "MeshCompute is an open-source tool that lets friends lend their idle laptops to run your scripts, sweeps and training jobs: privately over Tailscale, sandboxed in Docker or Podman, and only while they're away.",
-  github: "https://github.com/Kumayl-Lokhandwala/MeshCompute",
+    "LendCompute is an open-source tool that lets friends lend their idle laptops to run your scripts, sweeps and training jobs: privately over Tailscale, sandboxed in Docker or Podman, and only while they're away.",
+  github: "https://github.com/Kumayl-Lokhandwala/LendCompute",
   url:
     process.env.SITE_URL ??
     (process.env.VERCEL_PROJECT_PRODUCTION_URL

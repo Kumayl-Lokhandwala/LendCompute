@@ -19,7 +19,7 @@ export function Cta() {
           />
           <div className="absolute inset-x-0 -top-24 -z-10 mx-auto h-64 max-w-xl rounded-full bg-gradient-to-r from-brand/30 to-brand-2/30 blur-3xl" />
           <h2 className="mx-auto max-w-2xl text-4xl font-semibold tracking-[-0.04em] text-balance sm:text-6xl">
-            Start your mesh <span className="text-gradient">tonight</span>.
+            Start lending <span className="text-gradient">tonight</span>.
           </h2>
           <p className="mx-auto mt-5 max-w-xl text-lg text-muted-foreground">
             Two friends, two laptops and fifteen minutes. Your next experiment runs while they sleep.

@@ -2,7 +2,8 @@
 
 Settings are environment variables. The setup wizards write them to `.env` in the repository folder,
 and the start and stop scripts load that file (`uv run --env-file .env ...`). Edit `.env` and restart the
-coordinator or worker to apply a change. A commented template is in [`.env.example`](../.env.example).
+coordinator or worker to apply a change. Settings from before the rename (`MESH_…`) are still read; a
+`LEND_…` setting with the same name wins. A commented template is in [`.env.example`](../.env.example).
 
 `.env` holds secrets (tokens). It is git-ignored and readable only by you. Never commit it or paste it
 into a chat.
@@ -13,59 +14,59 @@ into a chat.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `MESH_COORDINATOR_URL` | (none) | The coordinator, e.g. `https://you.tail1234.ts.net`. Plain `http://` is refused except to loopback, LAN and Tailscale (`100.64.0.0/10`) addresses |
-| `MESH_JOIN_TOKEN` | (none) | Needed only for the first start, to enroll |
-| `MESH_SHARE_CPU_CORES` | all cores | Cores jobs may use in total. It is also the most jobs that run at once |
-| `MESH_SHARE_MEMORY_GB` | all RAM | RAM jobs may use in total. Decimals work: `1.5` |
-| `MESH_IDLE_SECONDS` | `300` | Keyboard and mouse idle time before sharing starts. `0` means don't check (servers, or Linux without X11) |
-| `MESH_PREEMPT_ON_ACTIVITY` | `true` | Stop running jobs (with a checkpoint) as soon as the owner touches the keyboard or mouse |
-| `MESH_REQUIRE_AC_POWER` | `true` | Share only while plugged in |
-| `MESH_MIN_BATTERY_PERCENT` | `50` | On battery (if AC isn't required), stop sharing below this |
-| `MESH_SHARE_HOURS` | always | Share only in this window, e.g. `22-8` for 22:00 to 08:00 |
-| `MESH_MAX_CPU_PERCENT` | `30` | Don't start a job while the machine's own CPU load is above this |
-| `MESH_MAX_JOB_HOURS` | `12` | Refuse jobs with a longer time limit. The coordinator won't send them here |
+| `LEND_COORDINATOR_URL` | (none) | The coordinator, e.g. `https://you.tail1234.ts.net`. Plain `http://` is refused except to loopback, LAN and Tailscale (`100.64.0.0/10`) addresses |
+| `LEND_JOIN_TOKEN` | (none) | Needed only for the first start, to enroll |
+| `LEND_SHARE_CPU_CORES` | all cores | Cores jobs may use in total. It is also the most jobs that run at once |
+| `LEND_SHARE_MEMORY_GB` | all RAM | RAM jobs may use in total. Decimals work: `1.5` |
+| `LEND_IDLE_SECONDS` | `300` | Keyboard and mouse idle time before sharing starts. `0` means don't check (servers, or Linux without X11) |
+| `LEND_PREEMPT_ON_ACTIVITY` | `true` | Stop running jobs (with a checkpoint) as soon as the owner touches the keyboard or mouse |
+| `LEND_REQUIRE_AC_POWER` | `true` | Share only while plugged in |
+| `LEND_MIN_BATTERY_PERCENT` | `50` | On battery (if AC isn't required), stop sharing below this |
+| `LEND_SHARE_HOURS` | always | Share only in this window, e.g. `22-8` for 22:00 to 08:00 |
+| `LEND_MAX_CPU_PERCENT` | `30` | Don't start a job while the machine's own CPU load is above this |
+| `LEND_MAX_JOB_HOURS` | `12` | Refuse jobs with a longer time limit. The coordinator won't send them here |
 
 ### What jobs may do
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `MESH_ALLOW_SETUP` | `false` | Allow the setup step (pip, npm, Go modules, Cargo crates, a setup command). **It has network access**; the job itself never does |
-| `MESH_LANGUAGES` | `all` | Languages this machine builds images for: `all`, `none`, or a list such as `python,node,go,rust,java,c` |
-| `MESH_ALLOWED_IMAGES` | (none) | Extra container images jobs may use instead of languages, comma-separated. Pin them by digest (`node:22-slim@sha256:...`) |
-| `MESH_RUNNER_IMAGE` | `meshcompute/runner:0.3` | The base image. Language images are layered on it |
+| `LEND_ALLOW_SETUP` | `false` | Allow the setup step (pip, npm, Go modules, Cargo crates, a setup command). **It has network access**; the job itself never does |
+| `LEND_LANGUAGES` | `all` | Languages this machine builds images for: `all`, `none`, or a list such as `python,node,go,rust,java,c` |
+| `LEND_ALLOWED_IMAGES` | (none) | Extra container images jobs may use instead of languages, comma-separated. Pin them by digest (`node:22-slim@sha256:...`) |
+| `LEND_RUNNER_IMAGE` | `lendcompute/runner:0.3` | The base image. Language images are layered on it |
 
 ### Limits and caches
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `MESH_MAX_JOB_DISK_GB` | `20` | Stop a job that writes more than this |
-| `MESH_MAX_ENV_CACHE_GB` | `30` | Evict the least recently used setup environments beyond this |
-| `MESH_SETUP_TIMEOUT_MINUTES` | `30` | Fail a setup step that takes longer |
-| `MESH_IMAGE_BUILD_MINUTES` | `30` | Fail a language image build that takes longer |
-| `MESH_CHECKPOINT_SYNC_SECONDS` | `600` | Also upload a running job's checkpoint this often, if it changed |
+| `LEND_MAX_JOB_DISK_GB` | `20` | Stop a job that writes more than this |
+| `LEND_MAX_ENV_CACHE_GB` | `30` | Evict the least recently used setup environments beyond this |
+| `LEND_SETUP_TIMEOUT_MINUTES` | `30` | Fail a setup step that takes longer |
+| `LEND_IMAGE_BUILD_MINUTES` | `30` | Fail a language image build that takes longer |
+| `LEND_CHECKPOINT_SYNC_SECONDS` | `600` | Also upload a running job's checkpoint this often, if it changed |
 
 ### Where things are kept
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `MESH_AGENT_HOME` | `~/.meshcompute` | Credentials, job folders, cached environments |
-| `MESH_AGENT_STATE` | `$MESH_AGENT_HOME/node.json` | This machine's id, secret and pairing code |
-| `MESH_CONTAINER_RUNTIME` | `auto` | `auto` (Podman, then Docker), `docker` or `podman` |
+| `LEND_AGENT_HOME` | `~/.lendcompute` | Credentials, job folders, cached environments |
+| `LEND_AGENT_STATE` | `$LEND_AGENT_HOME/node.json` | This machine's id, secret and pairing code |
+| `LEND_CONTAINER_RUNTIME` | `auto` | `auto` (Podman, then Docker), `docker` or `podman` |
 
 ## Coordinator (the admin's machine)
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `MESH_API_TOKEN` | (none, required) | The admin token: submits jobs and manages machines. Generated by the setup |
-| `MESH_JOIN_TOKEN` | (none) | Lets new machines ask to join. Remove it to close enrollment; rotate with `mesh setup coordinator --rotate-join-token` |
-| `MESH_BIND` | `127.0.0.1` | Listen address. Keep it on loopback behind `tailscale serve`; anything else prints a warning |
-| `MESH_PORT` | `8000` | Listen port |
-| `MESH_DB_PATH` | `./meshcompute.db` | SQLite database |
-| `MESH_DATA_DIR` | `./mesh-data` | Bundles, outputs, checkpoints and logs |
-| `MESH_MAX_BUNDLE_MB` | `512` | Largest project upload |
-| `MESH_MAX_OUTPUT_MB` | `2048` | Largest output archive per job |
-| `MESH_MAX_CHECKPOINT_MB` | `4096` | Largest checkpoint archive |
-| `MESH_MAX_LOG_MB` | `50` | Log kept per job |
+| `LEND_API_TOKEN` | (none, required) | The admin token: submits jobs and manages machines. Generated by the setup |
+| `LEND_JOIN_TOKEN` | (none) | Lets new machines ask to join. Remove it to close enrollment; rotate with `lc setup coordinator --rotate-join-token` |
+| `LEND_BIND` | `127.0.0.1` | Listen address. Keep it on loopback behind `tailscale serve`; anything else prints a warning |
+| `LEND_PORT` | `8000` | Listen port |
+| `LEND_DB_PATH` | `./lendcompute.db` | SQLite database |
+| `LEND_DATA_DIR` | `./lc-data` | Bundles, outputs, checkpoints and logs |
+| `LEND_MAX_BUNDLE_MB` | `512` | Largest project upload |
+| `LEND_MAX_OUTPUT_MB` | `2048` | Largest output archive per job |
+| `LEND_MAX_CHECKPOINT_MB` | `4096` | Largest checkpoint archive |
+| `LEND_MAX_LOG_MB` | `50` | Log kept per job |
 
 Fixed values: machines go offline after 15 seconds without a heartbeat (agents send one every 5), job
 leases last 30 seconds, a job fails after 3 lost attempts, unapproved machines are removed after 24
@@ -73,18 +74,18 @@ hours, and at most 20 machines can be pending at once.
 
 ## CLI (the admin)
 
-`mesh setup coordinator` writes these to `~/.meshcompute/cli.env`, so `mesh` works from any folder.
+`lc setup coordinator` writes these to `~/.lendcompute/cli.env`, so `lc` works from any folder.
 Environment variables take precedence.
 
 | Setting | Meaning |
 |---|---|
-| `MESH_COORDINATOR_URL` | The coordinator to talk to |
-| `MESH_API_TOKEN` | The admin token |
-| `MESH_CLI_CONFIG` | Use another config file instead of `~/.meshcompute/cli.env` |
+| `LEND_COORDINATOR_URL` | The coordinator to talk to |
+| `LEND_API_TOKEN` | The admin token |
+| `LEND_CLI_CONFIG` | Use another config file instead of `~/.lendcompute/cli.env` |
 
-## Per job: `mesh.toml`
+## Per job: `lc.toml`
 
-A `mesh.toml` in a project folder sets the job's defaults. Command-line options override it.
+A `lc.toml` in a project folder sets the job's defaults. Command-line options override it.
 
 ```toml
 name = "tiny-llm"
@@ -104,17 +105,17 @@ WANDB_MODE = "offline"
 ```
 
 The settings can also sit under a `[job]` table. `command` and `setup` must be lists. Environment
-variable names starting with `MESH_`, and `PATH`, `HOME`, `PYTHONPATH`, `LD_PRELOAD` and similar, are
+variable names starting with `LEND_`, and `PATH`, `HOME`, `PYTHONPATH`, `LD_PRELOAD` and similar, are
 reserved.
 
 ## Inside a job
 
 | Variable | Contents |
 |---|---|
-| `MESH_INPUT` | Path to the job's JSON input (`mesh map` item or SDK argument) |
-| `MESH_OUTPUT_DIR` | Everything written here is returned to you |
-| `MESH_CHECKPOINT_DIR` | Saved when the job is stopped early and every 10 minutes; restored when it resumes elsewhere |
-| `MESH_CACHE_DIR` | Data your setup step downloaded (read-only while the job runs) |
-| `MESH_CPUS` | Cores granted. `OMP_NUM_THREADS` and `MKL_NUM_THREADS` match |
-| `MESH_JOB_ID`, `MESH_ATTEMPT` | Identifiers |
+| `LEND_INPUT` | Path to the job's JSON input (`lc map` item or SDK argument) |
+| `LEND_OUTPUT_DIR` | Everything written here is returned to you |
+| `LEND_CHECKPOINT_DIR` | Saved when the job is stopped early and every 10 minutes; restored when it resumes elsewhere |
+| `LEND_CACHE_DIR` | Data your setup step downloaded (read-only while the job runs) |
+| `LEND_CPUS` | Cores granted. `OMP_NUM_THREADS` and `MKL_NUM_THREADS` match |
+| `LEND_JOB_ID`, `LEND_ATTEMPT` | Identifiers |
 | `HOME`, `TMPDIR` | Scratch space, discarded afterwards |
